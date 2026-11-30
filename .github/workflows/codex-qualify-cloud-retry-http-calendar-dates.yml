@@ -1,0 +1,33 @@
+name: Qualify Cloud Retry-After calendar bounds
+on:
+  push:
+    branches: [codex/qualify-cloud-retry-http-calendar-dates]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE: 6786a4ef30ede3ba84eb36ec68978c97f460038a
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-cloud-retry-http-calendar-dates.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-cloud-client-retry
+          verification: 'false'
+      - name: Verify actual Cloud client HTTP responses
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/cloud
