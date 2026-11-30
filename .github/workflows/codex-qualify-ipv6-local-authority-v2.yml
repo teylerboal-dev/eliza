@@ -1,0 +1,44 @@
+name: Qualify canonical local IPv6 authorities
+on:
+  push:
+    branches: [codex/qualify-ipv6-local-authority-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  authority:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=11f887badb0d2258af3cebe8cee91b776c4c6771
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-ipv6-local-authority-v2.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/core-node#build'
+      - run: pnpm --filter @elizaos/core typecheck
+      - run: pnpm --filter @elizaos/core-node typecheck
+      - run: pnpm --filter @elizaos/core exec vitest run test/bind-host.test.vibe
+      - run: pnpm --filter @elizaos/core-node exec vitest run test/core-node.test.vibe
+      - name: Compare ordinary equivalent authorities on the previous revision
+        run: |
+          git checkout a361b41cef811efd50a149b80e199382ae978f1f -- packages/core/src/security/bind-host.vibe packages/core/src/network/ssrf.vibe packages/core-node/src/security/loopback-trust.vibe
+          pnpm --filter @elizaos/core build
+          if pnpm --filter @elizaos/core-node exec vitest run test/core-node.test.vibe -t 'A browser request keeps local trust for the same IPv6 authority' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          grep -Fq 'AssertionError' /tmp/eliza-prior.log
