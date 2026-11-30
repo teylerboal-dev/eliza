@@ -1,0 +1,46 @@
+name: Qualify linked Calendar sync and stored timestamps
+on:
+  push:
+    branches: [codex/qualify-linked-calendar-timestamp-compatibility]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=6ea503fdba6bb39ad9caada50a26acc1d0a8b30c
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-linked-calendar-time.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar exec vitest run test/linked-sync.test.vibe test/linked-sync-wire-timestamps.test.vibe
+      - name: Compare linked timestamps on both earlier revisions
+        run: |
+          for prior in 038a7721339ff087d7d1c7337e2444305d671d07 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-calendar-client/src/linked-sync/google-port.vibe packages/plugin-calendar-client/src/linked-sync/wire.schema.vibe
+            pnpm --filter @elizaos/plugin-calendar-client build
+            if pnpm --filter @elizaos/plugin-calendar exec vitest run test/linked-sync.test.vibe test/linked-sync-wire-timestamps.test.vibe >"/tmp/linked-$prior.log" 2>&1; then
+              cat "/tmp/linked-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/linked-$prior.log"
+            grep -Eq 'AssertionError|ProviderUncertain|CalendarSyncRefused' "/tmp/linked-$prior.log"
+          done
