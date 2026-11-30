@@ -270,8 +270,8 @@ describe("WP0 Foundation", () => {
     const granted = try printed(operator(cloud, ["grants", "complimentary-compute", "--user", sponsored.userId]))
     try check(() => assert.ok(Exit.isSuccess(granted.exit), granted.err.join("\n")))
     for (const account of [sponsored, ordinary]) {
-      try cloud.inside(admit({ subject: account.organizationId, scope: "plan-StandardRequests", limit: 1, widthMs: minute }))
-      try sql(cloud, "UPDATE rate_windows SET state = jsonb_set(jsonb_set(state, '{count}', '10000'), '{ceiling}', '10000') WHERE key = $1", [`plan-StandardRequests|${account.organizationId}`])
+      try cloud.inside(admit({ subject: account.organizationId, scope: "plan-StandardRequests", limit: 10000, widthMs: minute }))
+      try sql(cloud, "UPDATE rate_windows SET state = jsonb_set(state, '{count}', state->'ceiling') WHERE key = $1", [`plan-StandardRequests|${account.organizationId}`])
     }
     const standalone = try cloud.call(path + "session", { headers: sponsored.headers, json: standaloneNonce })
     const cappedOrganization = try cloud.call(path + "consent", { headers: ordinary.headers, json: {} })
