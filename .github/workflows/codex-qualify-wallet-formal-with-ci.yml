@@ -1,0 +1,30 @@
+name: Qualify native Wallet proof and recovery with the CI repairs
+on:
+  push:
+    branches: [codex/qualify-wallet-formal-with-ci]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 225
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=0945db87ceb61dae90a15f45bdfd3e9d2e68b610
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-wallet-formal-with-ci.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - name: Run full repository verification
+        run: pnpm verify --continue=dependencies-successful --concurrency=4
