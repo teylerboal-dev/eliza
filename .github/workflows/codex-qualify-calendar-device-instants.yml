@@ -1,0 +1,44 @@
+name: Qualify phone Calendar proposal instants
+on:
+  push:
+    branches: [codex/qualify-calendar-device-instants]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=eb6e151d93a2721be88dc2d107e95b31a253cc16
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-calendar-device-instants.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar test
+      - name: Check the invalid day rollover on develop
+        run: |
+          git checkout 6c7bd66eb9b9b1671ba74018a3e752c635c98a55 -- packages/plugin-calendar/src/plugin/device-proposals.vibe
+          if pnpm --filter @elizaos/plugin-calendar exec vitest run test/reviewed-reads.test.vibe -t 'Propose on my phone only the Calendar request I made' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
+          grep -F '2026-03-02T10:00:00.000Z' /tmp/eliza-prior.log
