@@ -1,0 +1,52 @@
+name: Qualify Calendar ranges and explicitly stated dates
+on:
+  push:
+    branches: [codex/qualify-calendar-explicit-date]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=bea386c1b897b4fa45a3c20410e1dc7e2635ab8d
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-calendar-explicit-date.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-personal-assistant#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar test
+      - run: pnpm --filter @elizaos/plugin-personal-assistant typecheck
+      - run: pnpm --filter @elizaos/plugin-personal-assistant test
+      - name: Reproduce the wrong phone reminder date through the same journey
+        run: |
+          test "$(git rev-parse HEAD^)" = "31a81d048646a52609bb35bd806c1d1b6af8a551"
+          date_parser=packages/plugin-calendar-client/src/request-time.vibe
+          git restore --source HEAD^ -- "$date_parser"
+          pnpm --filter @elizaos/plugin-calendar-client build
+          output="$RUNNER_TEMP/relative-date-baseline.log"
+          if pnpm --filter @elizaos/plugin-personal-assistant exec vitest run test/assistant.test.vibe -t 'Propose a reminder or alarm on my phone only as I asked' > "$output" 2>&1; then
+            cat "$output"
+            exit 1
+          fi
+          cat "$output"
+          grep -E 'Tests +1 failed' "$output"
+          grep -F 'Propose a reminder or alarm on my phone only as I asked' "$output"
+          git restore --source HEAD -- "$date_parser"
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
