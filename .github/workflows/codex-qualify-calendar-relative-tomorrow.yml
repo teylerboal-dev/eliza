@@ -1,0 +1,33 @@
+name: Qualify Calendar relative date phrases and DST
+on:
+  push:
+    branches: [codex/qualify-calendar-relative-tomorrow]
+permissions:
+  contents: read
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SOURCE: 2add9cf149cc09420ce5766ed4e183887442b6c5
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-calendar-relative-tomorrow.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-calendar-relative-tomorrow
+          verification: 'false'
+      - name: Verify actual Calendar occurrence selection and timezone arithmetic
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/plugin-calendar --filter=@elizaos/plugin-calendar-client
