@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.contentcapture.ContentCaptureManager;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.activity.result.ActivityResultLauncher;
@@ -73,6 +74,7 @@ public final class WalletKeyDialog {
     private ActivityResultLauncher<Intent> deviceCredential;
     private AlertDialog dialog;
     private TextView value;
+    private ContentCaptureManager suspendedCapture;
     private long shownAt;
     private boolean wasFocused;
 
@@ -158,7 +160,16 @@ public final class WalletKeyDialog {
         value.setSaveFromParentEnabled(false);
         value.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        value.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        if (Build.VERSION.SDK_INT >= 30) {
+          value.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO);
+        } else {
+          ContentCaptureManager capture = activity.getSystemService(ContentCaptureManager.class);
+          if (capture != null && capture.isContentCaptureEnabled()) {
+            suspendedCapture = capture;
+            capture.setContentCaptureEnabled(false);
+            if (capture.isContentCaptureEnabled()) { close("unavailable"); return; }
+          }
+        }
         value.setText(secret);
         int padding = Math.round(24 * activity.getResources().getDisplayMetrics().density);
         value.setPadding(padding, padding, padding, padding);
@@ -204,7 +215,13 @@ public final class WalletKeyDialog {
       activity.getApplication().unregisterActivityLifecycleCallbacks(this);
       if (observation != null) try { observation.close(); } catch (Exception ignored) { }
       if (value != null) value.setText("");
-      if (dialog != null) dialog.dismiss();
+      try {
+        if (dialog != null) dialog.dismiss();
+      } finally {
+        ContentCaptureManager capture = suspendedCapture;
+        suspendedCapture = null;
+        if (capture != null) capture.setContentCaptureEnabled(true);
+      }
       reply(stage == Stage.SHOWING ? "shown" : kind);
     }
 
