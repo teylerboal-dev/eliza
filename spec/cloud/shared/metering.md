@@ -118,9 +118,14 @@ pure def lawAnExpiredProjectionCannotSpend(now: Millis, verifiedUntil: Millis, t
   now >= verifiedUntil implies not(ticketCovers(now, verifiedUntil, ticketUntil, available, quote))
 pure def cachedUsageCharge(uniqueFundedReceipt: bool, measured: Micros, quote: Micros): Micros =
   if (uniqueFundedReceipt and measured >= 0 and quote >= 0) minOf(measured, quote) else 0
+pure def cachedBatchAdmits(now: Millis, verifiedUntil: Millis, ticketUntil: Millis, ticketAvailable: Micros, spendable: Micros, knownShortfall: bool, quote: Micros): bool =
+  ticketCovers(now, verifiedUntil, ticketUntil, ticketAvailable, quote) or
+    (0 <= now and now < verifiedUntil and not(knownShortfall) and spendable > 0 and 0 <= quote and quote <= spendable)
 pure def lawASpendableAccountCanDispatchDuringRefill(now: Millis, verifiedUntil: Millis, spendable: Micros, quote: Micros): bool =
   (0 <= now and now < verifiedUntil and spendable > 0 and 0 <= quote and quote <= spendable) implies
-    ticketCovers(now, verifiedUntil, verifiedUntil, spendable, quote)
+    cachedBatchAdmits(now, verifiedUntil, 0, 0, spendable, false, quote)
+pure def lawAKnownShortfallRefusesAnUnfundedQuote(now: Millis, verifiedUntil: Millis, spendable: Micros, quote: Micros): bool =
+  not(cachedBatchAdmits(now, verifiedUntil, 0, 0, spendable, true, quote))
 pure def lawACachedRequestCannotChargeMoreThanItsQuote(uniqueFundedReceipt: bool, measured: Micros, quote: Micros): bool =
   quote >= 0 implies cachedUsageCharge(uniqueFundedReceipt, measured, quote) <= quote
 pure def lawAnAbsorbedCompletionCannotCharge(measured: Micros, quote: Micros): bool =

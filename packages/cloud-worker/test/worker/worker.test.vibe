@@ -46,7 +46,7 @@ effect function body(response: Response) {
 it.live("Use a prepaid completion once during a database outage and settle when the database returns (spec/cloud/shared/metering.md, \"A cached credential can use a prepaid service ticket only before both expire\")", () => scoped(effect {
   const names: string[] = []
   const observedAtDispatch: string[][] = []
-  const resumed = Promise.withResolvers<void>()
+  let resumed = Promise.withResolvers<void>()
   const moreAudio = Promise.withResolvers<void>()
   let blocked = false
   const cache = try acquireRelease(promise(() => serveAdmissionCache(async (command) => {
@@ -71,13 +71,13 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   })
   const database = try acquireRelease(promise(() => serveDatabase()), (db) => promise(() => db.close()))
   const db = storeLayer({ kind: "pg", url: database.url })
-  const caller = try Effect.provide(effect {
+  const { caller, empty } = try Effect.provide(effect {
     try migrate({ digest: testDatabaseIdentity, environment: "staging", now: 1 })
     const store = try Store
     const signed = try signedCaller({ store }, "edge")
     try addCredits({ organizationId: signed.organizationId, amount: 1000000, requestKey: "integration-funding" })
     try store.transaction((tx) => tx.query("INSERT INTO model_prices (model_id,input_per_1k,cached_input_per_1k,output_per_1k,updated_at) VALUES ('test-chat',450,450,3200,1)"))
-    return signed
+    return { caller: signed, empty: try signedCaller({ store }, "edge-empty") }
   }, db)
   const profile = try sync(() => workerProfile(fakes.url))
   const env = { ...secrets, CLOUD_PROFILE: JSON.stringify(profile), CLOUD_ENVIRONMENT: "staging", DATABASE_URL: database.url,
@@ -85,8 +85,8 @@ it.live("Use a prepaid completion once during a database outage and settle when 
     INFERENCE_CACHE_REST_URL: cache.origin, INFERENCE_CACHE_REST_TOKEN: cache.token, CHAT_MODEL: "test-chat", CHAT_INPUT_MICROS_PER_1K: "450", CHAT_OUTPUT_MICROS_PER_1K: "3200" } satisfies CloudBindings
   const worker = graceCloudWorker()
   const key = "00000000-0000-4000-8000-100000000010"
-  const request = (account = caller.userId, id = key, stream = false) => webRequest(api+"/api/v1/chat/completions", {
-    method: "POST", headers: { ...caller.headers, origin:web, "x-eliza-account-id":account, "content-type":"application/json","idempotency-key":id },
+  const request = (account = caller.userId, id = key, stream = false, headers = caller.headers) => webRequest(api+"/api/v1/chat/completions", {
+    method: "POST", headers: { ...headers, origin:web, "x-eliza-account-id":account, "content-type":"application/json","idempotency-key":id },
     body: JSON.stringify({model:"test-chat",messages:[{role:"user",content:"Hello"}],max_tokens:16,stream})
   })
   const voice = (service: "stt" | "tts") => webRequest(api+"/api/v1/voice/"+service, {
@@ -96,17 +96,43 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   const pending: Promise<unknown>[] = []
   const lifetime = { waitUntil: (work:Promise<unknown>) => { pending.push(work) } }
   const drain = () => promise(async () => { while (pending.length > 0) await Promise.all(pending.splice(0)) })
-  for (const initial of [request(),voice("stt"),voice("tts")]) {
-    const cold = try promise(() => worker.fetch(initial, env, lifetime))
-    try promise(() => cold.text())
-    try check(() => assert.deepEqual([cold.status,cold.headers.get("x-eliza-admission")],[503,"warming"]))
-    try drain()
-  }
   const unavailable = {...env, DATABASE_URL:pg.url}
+  const cold = try promise(() => worker.fetch(request(empty.userId,key,false,empty.headers),env,lifetime))
+  try promise(() => cold.text())
+  try check(() => assert.deepEqual([cold.status,cold.headers.get("x-eliza-admission"),cold.headers.get("retry-after")],[503,"warming","1"]))
+  try drain()
+  const unfunded = try promise(() => worker.fetch(request(empty.userId,key,false,empty.headers),unavailable,lifetime))
+  try promise(() => unfunded.text())
+  try check(() => assert.deepEqual([unfunded.status,llm.bodies.length],[402,0]))
+  try drain()
+  const initial = try promise(() => worker.fetch(request(),env,lifetime))
+  try promise(() => initial.text())
+  try check(() => assert.deepEqual([initial.status, initial.headers.get("retry-after")],[503,"1"]))
+  try drain()
+  try addFinalizer(() => sync(() => { moreAudio.resolve(); resumed.resolve() }))
+  const ttsPool = `{admission:${testDatabaseIdentity}}:tickets:${caller.organizationId}:${caller.userId}:tts`
+  const ticketCount = try promise(() => cache.command("ZCARD",ttsPool))
+  const priorConnections = pg.connections
+  blocked = true
+  names.length = 0
+  const immediate = try promise(() => worker.fetch(voice("tts"),unavailable,lifetime))
+  const firstPcm = try promise(() => immediate.arrayBuffer())
+  try check(() => {
+    assert.deepEqual([Number(ticketCount),immediate.status,pg.connections-priorConnections,names.filter((name) => name === "EVAL_RO")],[0,200,0,["EVAL_RO"]])
+    assert.deepEqual(new Uint8Array(firstPcm),synthesizedAudio)
+  })
+  blocked = false
+  resumed.resolve()
+  try drain()
+  resumed = Promise.withResolvers<void>()
+  const entry = try promise(() => worker.fetch(webRequest(api+"/api/v1/user",{headers:caller.headers}),env,lifetime))
+  try promise(() => entry.text())
+  try check(() => assert.equal(entry.status,200))
+  try drain()
+  const alreadyConnected = pg.connections
   const crossed = try promise(() => worker.fetch(request("another-user"), unavailable, lifetime))
   try promise(() => crossed.text())
-  try check(() => assert.deepEqual([crossed.status,llm.bodies.length,pg.connections],[403,0,0]))
-  try addFinalizer(() => sync(() => { moreAudio.resolve(); resumed.resolve() }))
+  try check(() => assert.deepEqual([crossed.status,llm.bodies.length,pg.connections-alreadyConnected],[403,0,0]))
   blocked = true
   names.length = 0
   const one = try promise(() => worker.fetch(request(), unavailable, lifetime))
@@ -121,7 +147,7 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   try check(() => {
     assert.deepEqual(observedAtDispatch[0],["EVAL_RO"])
     assert.equal(first.done,false)
-    assert.equal(pg.connections,0)
+    assert.equal(pg.connections-alreadyConnected,0)
     assert.match(delivered,/Héllo/)
     assert.deepEqual([one.status,two.status,streaming.status],[200,200,200])
   })
@@ -137,7 +163,7 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   const hearing = try promise(() => worker.fetch(voice("stt"),unavailable,lifetime))
   const transcript = try promise(() => hearing.text())
   try check(() => {
-    assert.equal(pg.connections,0)
+    assert.equal(pg.connections-alreadyConnected,0)
     assert.equal(names.filter((name) => name === "EVAL_RO").length,5)
     assert.match(rest,/\[DONE\]/)
     assert.deepEqual([sound.status,hearing.status],[200,200])
@@ -156,9 +182,10 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   const absorbed = (service: string) => promise(() => cache.command("HGET",`{admission:${testDatabaseIdentity}}:platform-usage:${service}:${day}`,"absorbed_micros"))
   const duplicate = try absorbed("chat")
   const overQuote = try absorbed("stt")
+  const withoutTicket = try absorbed("tts")
   try check(() => {
     assert.deepEqual(billed.map((row) => Number(row.charged)).sort((a,b) => a-b),[33,33,120,396])
-    assert.deepEqual([Number(duplicate),Number(overQuote)],[33,240])
+    assert.deepEqual([Number(duplicate),Number(overQuote),Number(withoutTicket)],[33,240,396])
   })
 }), 300000)
 

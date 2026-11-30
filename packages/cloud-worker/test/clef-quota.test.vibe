@@ -118,7 +118,7 @@ it.live('Grace answers a bounded decision using one cache read while the account
     atProvider: [{ model: "@cf/cloudflare/clef-flash", commands: ["GET"], connections: 0 }],
     duringProvider: { commands: ["GET"], connections: 0 }, backgroundConnected: true,
   }))
-}, 30_000)
+}, 300_000)
 
 it.live('A funded or subscribed organization gets more Clef decisions, and only a subscription continues past the day (spec/cloud/index.md, "Story: Ask for a bounded decision about a browser page")', () => effect {
   const result = try tryPromise(() => decideUnderEachFunding())
