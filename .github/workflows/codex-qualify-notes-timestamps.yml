@@ -1,0 +1,47 @@
+name: Qualify persisted Notes timestamp compatibility
+on:
+  push:
+    branches: [codex/qualify-persisted-notes-timestamps]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=447b9ed659ea802a175dd3a63f3a809cc51ee13f
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-notes-timestamps.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-notes#build'
+      - run: pnpm --filter @elizaos/plugin-notes-client typecheck
+      - run: pnpm --filter @elizaos/plugin-notes typecheck
+      - run: pnpm --filter @elizaos/plugin-notes-client test
+      - run: pnpm --filter @elizaos/plugin-notes test
+      - name: Compare the real Notes files on both earlier revisions
+        run: |
+          for prior in a954f0688b9258532e9bbad5e9f9e57b64db592b 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-notes-client/src/records.schema.vibe
+            pnpm --filter @elizaos/plugin-notes-client build
+            if pnpm --filter @elizaos/plugin-notes exec vitest run test/notes-record-timestamps.test.vibe >"/tmp/notes-$prior.log" 2>&1; then
+              cat "/tmp/notes-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/notes-$prior.log"
+            grep -Eq 'AssertionError|NOTES_STORE_UNAVAILABLE' "/tmp/notes-$prior.log"
+          done
