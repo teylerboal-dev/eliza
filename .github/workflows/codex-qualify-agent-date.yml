@@ -1,0 +1,31 @@
+name: Qualify date and time reply validation
+on:
+  push:
+    branches: [codex/qualify-agent-date-and-time-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=049f87c6e298a183791c662bf96b9efe7706ba60
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-agent-date.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/agent-host#build'
+      - run: pnpm --filter @elizaos/agent-host typecheck
+      - run: pnpm --filter @elizaos/agent-host exec vitest run test/turns.test.vibe
