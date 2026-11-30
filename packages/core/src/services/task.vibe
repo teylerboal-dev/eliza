@@ -1,4 +1,5 @@
 // spec/core/taskServiceOwners.md, "Exclusive tasks observe every active invocation of the same task"; spec/core/taskServiceOwners.md, "Local timer replacement retains the earliest deadline and exact active tick"; spec/core/taskServiceOwners.md, "Stop joins scheduler drain, current tick, and then its pending-operation snapshot"; spec/core/scheduling.md, "Pausing affects later selections while admitted work retains its outcome"; spec/core/scheduling.md, "Retirement fences new admission and drains actual storage ownership"; spec/core/scheduling.md, "Worker bookkeeping changes its keys while retaining the operator pause"
+import { validOptionalIsoDay } from "../utils/calendar-day.vibe"
 import { errorText } from "../utils/errors.vibe"
 import { foreign, foreignSync, runDetached, thrownValue } from "../edge.vibe"
 import { ElizaError } from "../errors.vibe"
@@ -15,13 +16,16 @@ import {
   unregisterTaskSchedulerRuntime,
 } from "./task-scheduler.vibe"
 
+function parseScheduledAt(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null
+  if (typeof value !== "string" || !validOptionalIsoDay(value)) return null
+  const at = Date.parse(value)
+  return Number.isFinite(at) ? at : null
+}
+
 function resolveDueTime(task: Task): number | null {
   if (task.dueAt != null) return Number(task.dueAt)
-  const scheduledAt = task.metadata?.scheduledAt
-  if (scheduledAt == null) return null
-  if (typeof scheduledAt === "number") return scheduledAt
-  const t = new Date(scheduledAt).getTime()
-  return Number.isNaN(t) ? null : t
+  return parseScheduledAt(task.metadata?.scheduledAt)
 }
 
 function lastRanAt(task: Task): number {
@@ -449,8 +453,7 @@ function invalidScheduleField(task: Task): string | undefined {
   }
   if (
     metadata?.scheduledAt != null
-    && !finite(metadata.scheduledAt)
-    && Number.isNaN(new Date(String(metadata.scheduledAt)).getTime())
+    && parseScheduledAt(metadata.scheduledAt) === null
   ) {
     return "metadata.scheduledAt"
   }
