@@ -8,6 +8,7 @@ import { walletRoutes } from "./routes.vibe"
 import { openWallet, type Wallet, type WalletHost } from "./wallet.vibe"
 
 export const walletModuleName = "@elizaos/plugin-wallet"
+export const walletRequestChainBound = true
 
 export { walletActionName } from "./agent.vibe"
 export { walletRoutes, type WalletRoute } from "./routes.vibe"
