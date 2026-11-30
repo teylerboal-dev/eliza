@@ -143,6 +143,7 @@ export default {
       ]
     },
     "packages/cloud-worker": {
+      "ignoreBinaries": ["redis-server"],
       "entry": [
         "src/{index,main}.vibe",
         "src/pages/render.tsx",

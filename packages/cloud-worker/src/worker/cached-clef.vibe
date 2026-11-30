@@ -14,8 +14,9 @@ import { configuredCache, type CacheBindings, type AfterResponse } from "./paid-
 import { admissionCommands, cacheCommand, type AdmissionCache } from "./redis-admission.vibe"
 
 type Bindings = WorkerDatabase & NativeRegistryEnv & CacheBindings & ClefEnv
-schema DecisionSnapshot { account: string; validUntil: number; checkedAt: number; admission: ClefAdmission }
-const snapshot = Schema.NullOr(Schema.fromJsonString(DecisionSnapshot))
+const snapshot = Schema.NullOr(Schema.fromJsonString(Schema.Struct({
+  account: Schema.String, validUntil: Schema.Number, checkedAt: Schema.Number, admission: ClefAdmission
+})))
 const publish = `
 local prior = redis.call('GET',KEYS[1])
 if prior and cjson.decode(prior).checkedAt > tonumber(ARGV[2]) then return 0 end
@@ -40,7 +41,7 @@ effect function refresh(env: Bindings, cache: AdmissionCache, credential: Infere
   const validUntil = Math.min(checkedAt + 30000, expiry ?? checkedAt + 5000)
   if (expected && expected === account) try clefQuota(db, account, true)
   const admission = account === "" ? "inactive" : try clefQuota(db, account, false)
-  const current = { account, validUntil, checkedAt, admission } satisfies typeof DecisionSnapshot.Type
+  const current = { account, validUntil, checkedAt, admission } satisfies NonNullable<typeof snapshot.Type>
   try cacheCommand(cache, ["EVAL", publish, 1, cache.namespace + "clef:" + credential.digest, JSON.stringify(current), checkedAt, validUntil], Schema.Int)
 }
 
