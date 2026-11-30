@@ -12,6 +12,7 @@ const textField = (form: FormData, name: string): string | null => {
 
 export type BatchScript =
   | { readonly kind: "answer" }
+  | { readonly kind: "transfer"; readonly response: FakeAnswer }
   | { readonly kind: "refuse"; readonly status: number; readonly retryAfterSeconds?: number }
   | { readonly kind: "hang" }
   | { readonly kind: "garbled" };
@@ -71,6 +72,8 @@ function refusal(script: BatchScript): FakeAnswer | undefined {
   switch (script.kind) {
     case "answer":
       return undefined;
+    case "transfer":
+      return script.response;
     case "refuse":
       return { status: script.status, body: { error: "scripted refusal" }, headers: script.retryAfterSeconds === undefined ? {} : { "retry-after": String(script.retryAfterSeconds) } };
     case "hang":

@@ -48,7 +48,7 @@ effect function admitPlanRate(route: Route, caller: Caller, now: number): void!R
   try admit({ subject: caller.organizationId, scope: `plan-${route.rateClass}`, limit: planRpm(policy.planKey, route.rateClass), widthMs: minute })
 }
 
-effect function dispatch(routes: ReadonlyArray<Route>, fallback: Route | undefined, requestId: string, now: number, compatibility?: Compatibility, paid?: PaidCache): HttpServerResponse.HttpServerResponse!Refused!(HttpServerRequest.HttpServerRequest | CloudContext) {
+effect function dispatch(routes: ReadonlyArray<Route>, fallback: Route | undefined, requestId: string, now: number, compatibility?: Compatibility, paid?: PaidCache): HttpServerResponse.HttpServerResponse!Refused!(HttpServerRequest.HttpServerRequest | CloudContext | Scope.Scope) {
   const request = try HttpServerRequest.HttpServerRequest
   const deployment = try Deployment
   const url = new URL(request.url, deployment.settings.api)
@@ -93,7 +93,7 @@ effect function dispatch(routes: ReadonlyArray<Route>, fallback: Route | undefin
   return response
 }
 
-export effect function respond(routes: ReadonlyArray<Route>, fallback?: Route, compatibility?: Compatibility, paid?: PaidCache): HttpServerResponse.HttpServerResponse!!(HttpServerRequest.HttpServerRequest | CloudContext) {
+export effect function respond(routes: ReadonlyArray<Route>, fallback?: Route, compatibility?: Compatibility, paid?: PaidCache): HttpServerResponse.HttpServerResponse!!(HttpServerRequest.HttpServerRequest | CloudContext | Scope.Scope) {
   const request = try HttpServerRequest.HttpServerRequest
   const deployment = try Deployment
   const now = try Clock.currentTimeMillis

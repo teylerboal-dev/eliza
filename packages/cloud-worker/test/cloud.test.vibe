@@ -1499,6 +1499,70 @@ describe("WP3 Provider events (spec/cloud/billing/providerEvents.md, \"Story: Ap
   }), 60_000)
 })
 describe("WP6 Speech batch (spec/cloud/services/speech.md)", () => {
+  it.live("Receive synthesis before the provider ends, cancel unused audio, and settle each transfer once (spec/cloud/services/speech.md, \"Story: Speak a reply as audio\"; spec/cloud/services/speech.md, \"A timed answer carries at most 2,048 audio frames numbered from 0 and 8 MiB of audio, and ends with one done line only after some audio\")", () => scoped(effect {
+    const speech = try sync(() => speechFake())
+    const cloud = try testCloud({ mount: (fakes) => speech.install(fakes) })
+    const caller = try signedCaller(cloud, "stream-synthesis")
+    try cloud.inside(addCredits({ organizationId: caller.organizationId, amount: 1_000_000, requestKey: "synthesis-funding" }))
+    const send = (text: string, timed: boolean) => openCloud(cloud.url,"/api/v1/voice/tts",{ headers: caller.headers, json: { text, withTimestamps: timed } })
+    const observed = try promise(async () => {
+      const line = (base64: string) => JSON.stringify({ audio_base64: base64, alignment: null }) + "\n"
+      const resume = Promise.withResolvers<void>()
+      const closed = Promise.withResolvers<boolean>()
+      const firstAudio = { type: "audio", sequence: 0, audioBase64: "SUQz", alignment: null }
+      const ndjson = { "content-type": "application/x-ndjson" }
+      speech.script({ kind: "transfer", response: { status: 200, headers: ndjson, chunks: [line("SUQz"), line("BAA=")], afterChunk: async (index) => { if (index === 0) await resume.promise } } })
+      try {
+        const timed = await send("one",true)
+        const reader = timed.body?.getReader()
+        if (!reader) throw new Error("missing timed audio")
+        const first = await reader.read()
+        assert.deepEqual(JSON.parse(new TextDecoder().decode(first.value)),firstAudio)
+        resume.resolve()
+        const text = new TextDecoder()
+        let tail = ""
+        for (;;) {
+          const next = await reader.read()
+          if (next.done) break
+          tail += text.decode(next.value,{ stream: true })
+        }
+        assert.deepEqual((tail + text.decode()).trim().split("\n").map((part) => JSON.parse(part)),[{ ...firstAudio,sequence:1,audioBase64:"BAA=" },{type:"done"}])
+      } finally { resume.resolve() }
+      speech.script({ kind: "transfer", response: { status: 200, headers: { "content-type":"audio/mpeg" }, chunks: [Uint8Array.of(73,68,51)], hangAfter: 1, onClose: (finished) => closed.resolve(finished) } })
+      const abandoned = await send("four",false)
+      const audio = abandoned.body?.getReader()
+      if (!audio) throw new Error("missing raw audio")
+      assert.deepEqual((await audio.read()).value,Uint8Array.of(73,68,51))
+      await audio.cancel()
+      assert.equal(await closed.promise,false)
+      speech.script(
+        {kind:"transfer",response:{status:422,chunks:[],hangAfter:0}},
+        {kind:"transfer",response:{status:200,headers:ndjson,chunks:["broken\n"]}},
+        {kind:"transfer",response:{status:200,headers:ndjson,chunks:[]}},
+        {kind:"transfer",response:{status:200,headers:ndjson,chunks:[line("SUQz"),"broken\n"]}},
+        {kind:"transfer",response:{status:200,headers:ndjson,chunks:[line("SUQz").repeat(2049)]}},
+        {kind:"transfer",response:{status:200,headers:ndjson,chunks:[line("SUQz"), line("A".repeat(4*Math.ceil((8*1024*1024)/3)))]}}
+      )
+      const refused = await send("three",false)
+      const malformed = await send("before",true)
+      const empty = await send("nothing",true)
+      const late = await send("eightful",true)
+      const capped = await send("ninechars",true)
+      const oversized = await send("tenletters",true)
+      const readLines = async (r: Response) => (await r.text()).trim().split("\n").map((row) => JSON.parse(row) as {readonly type:string;readonly sequence?:number})
+      const limited = await readLines(capped)
+      return [refused.status,malformed.status,empty.status,await readLines(late),limited.length,limited.at(-1)?.sequence,await readLines(oversized)]
+    })
+    const usage = try sql(cloud,"SELECT quote, charged, outcome FROM usage_records WHERE organization_id=$1 ORDER BY quote",[caller.organizationId])
+    try check(() => {
+      const firstAudio = { type: "audio", sequence: 0, audioBase64: "SUQz", alignment: null }
+      assert.deepEqual(observed,[502,502,502,[firstAudio],2048,2047,[firstAudio]])
+      assert.deepEqual(usage.map((row) => [Number(row.quote),Number(row.charged),row.outcome]),[
+        [108,108,"known"],[144,144,"unknown"],[180,0,"known"],[216,216,"unknown"],
+        [252,252,"unknown"],[288,288,"unknown"],[324,324,"unknown"],[360,360,"unknown"]
+      ])
+    })
+  }), 180_000)
   it.live("Speak a reply with context and timings, transcribe a recording, and charge each once (spec/cloud/services/speech.md, \"Story: Speak a reply as audio\"; spec/cloud/services/speech.md, \"Story: Transcribe a recording\"; spec/cloud/services/speech.md, \"Story: Pay once for each batch speech request\")", () => scoped(effect {
     const speech = try sync(() => speechFake())
     const cloud = try testCloud({ mount: (fakes) => speech.install(fakes) })
