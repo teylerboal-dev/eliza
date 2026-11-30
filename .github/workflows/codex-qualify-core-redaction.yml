@@ -1,0 +1,42 @@
+name: Qualify credential log redaction
+on:
+  push:
+    branches: [codex/qualify-core-log-redaction]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  redaction:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=9b3a95d082e1f46fb820e803219f6774187902a7
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-core-redaction.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/core#build'
+      - run: pnpm --filter @elizaos/core typecheck
+      - run: pnpm --filter @elizaos/core test test/log-redaction.test.vibe test/core.test.vibe --maxWorkers=1 --no-file-parallelism
+      - name: Check the synthetic regression on the prior production source
+        run: |
+          git checkout afbf27ecd75dfb7aaab3429743177c289698d869 -- packages/core/src/security/log-redaction.vibe
+          if pnpm --filter @elizaos/core test test/log-redaction.test.vibe test/core.test.vibe --maxWorkers=1 --no-file-parallelism -t 'credentials ending in non-word characters|Retain recent diagnostics and redact secrets' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
