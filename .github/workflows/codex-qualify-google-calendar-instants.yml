@@ -1,0 +1,44 @@
+name: Qualify the Worker Google Calendar timestamp boundary
+on:
+  push:
+    branches: [codex/qualify-google-calendar-instants]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  ALCHEMY_FAST_DISTILLED: "1"
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=9654ff0ad16b559fbd63943230934c1666af65b0
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-google-calendar-instants.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-deploy
+          verification: "false"
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - run: pnpm --filter @elizaos/cloud-worker typecheck
+      - run: pnpm --filter @elizaos/cloud-worker exec vitest run test/google-calendar-timestamps.test.vibe
+      - name: Compare the same Worker journey on both earlier revisions
+        run: |
+          for prior in f6b54e2323cff0df6c27ec09461e0fb300a403ab 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/cloud-worker/src/services/google/calendar.vibe
+            if pnpm --filter @elizaos/cloud-worker exec vitest run test/google-calendar-timestamps.test.vibe >"/tmp/calendar-$prior.log" 2>&1; then
+              cat "/tmp/calendar-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/calendar-$prior.log"
+            grep -F 'AssertionError' "/tmp/calendar-$prior.log"
+          done
