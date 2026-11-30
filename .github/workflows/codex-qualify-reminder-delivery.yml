@@ -1,0 +1,55 @@
+name: Qualify renamed reminder delivery
+on:
+  push:
+    branches: [codex/qualify-reminder-delivery-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  reminders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=455d87ed46a772281158761d131a18f4b0b127be
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-reminder-delivery.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-personal-assistant#build'
+      - run: pnpm --filter @elizaos/plugin-personal-assistant typecheck
+      - run: pnpm --filter @elizaos/plugin-personal-assistant test
+      - name: Reproduce both reminder failures using the same journey
+        run: |
+          candidate=$(git rev-parse HEAD)
+          test "$(git rev-parse HEAD^)" = "a68c9ea47e6a70735a2f704c85fbbe244e4ab45c"
+          test "$(git rev-parse HEAD~2)" = "6c7bd66eb9b9b1671ba74018a3e752c635c98a55"
+          export NO_COLOR=1 FORCE_COLOR=0
+          for case_name in base posted; do
+            case "$case_name" in
+              base) revision=$(git rev-parse HEAD~2); expected='Pay rent' ;;
+              posted) revision=$(git rev-parse HEAD^); expected='Buy oat milk' ;;
+            esac
+            git restore --source "$revision" -- packages/plugin-assistant/src/reminders.vibe
+            output="$RUNNER_TEMP/reminder-${case_name}.log"
+            if pnpm --filter @elizaos/plugin-personal-assistant test -t 'Deliver the current title of a renamed reminder' > "$output" 2>&1; then
+              cat "$output"
+              exit 1
+            fi
+            cat "$output"
+            node --input-type=module -e 'import { readFileSync } from "node:fs"; import { stripVTControlCharacters } from "node:util"; process.stdout.write(stripVTControlCharacters(readFileSync(process.argv[1], "utf8")));' "$output" > "$output.plain"
+            grep -E 'AssertionError[^[:alpha:]]+expected' "$output.plain"
+            grep -F "+     \"$expected\"" "$output.plain"
+          done
+          git restore --source "$candidate" -- packages/plugin-assistant/src/reminders.vibe
+          git diff --exit-code
