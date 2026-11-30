@@ -1,0 +1,33 @@
+name: Qualify keyless MCP response headers
+on:
+  push:
+    branches: [codex/qualify-keyless-mcp-response-headers]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE: 14ed116a8164154c9f12e3ad55e0cba1f5d18426
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-keyless-mcp-response-headers.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-keyless-mcp-response
+          verification: 'false'
+      - name: Verify JSON and event stream exchanges through the keyless provider port
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/plugin-web-search
