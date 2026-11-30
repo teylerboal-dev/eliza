@@ -1,0 +1,63 @@
+name: Qualify standalone speech replay
+on:
+  push:
+    branches: [codex/qualify-standalone-speech]
+permissions:
+  contents: read
+env:
+  ALCHEMY_FAST_DISTILLED: "1"
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  CANDIDATE: ac906f4dde451aebb026da8d54dc27816ec2c44d
+  BASELINE: fe2220a5ccb6c7909e9eafc728e1da4b33395df0
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [baseline, candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$BASELINE" "$CANDIDATE"
+          git diff --exit-code "$CANDIDATE" HEAD -- . ':!.github/workflows/codex-qualify-standalone-speech.yml'
+          if [ "$REVISION" = baseline ]; then
+            git checkout --detach "$BASELINE"
+            git restore --source="$CANDIDATE" -- packages/cloud-worker/test/cloud.test.vibe
+          else
+            git checkout --detach "$CANDIDATE"
+          fi
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - if: matrix.revision == 'baseline'
+        name: Reproduce the missing provider ledger entry
+        shell: bash
+        env:
+          NO_COLOR: "1"
+        run: |
+          set +e
+          pnpm --filter @elizaos/cloud-worker exec vitest run test/cloud.test.vibe -t 'Speak a reply with context and timings' > "$RUNNER_TEMP/replay-regression.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/replay-regression.log"
+          test "$status" -ne 0
+          grep -Eq 'FAIL.*Speak a reply with context and timings' "$RUNNER_TEMP/replay-regression.log"
+          grep -Eq 'repeats.*(Array )?\[\]' "$RUNNER_TEMP/replay-regression.log"
+      - if: matrix.revision == 'candidate'
+        run: pnpm --filter @elizaos/cloud-worker typecheck
+      - if: matrix.revision == 'candidate'
+        run: pnpm --filter @elizaos/cloud-worker test
+      - if: matrix.revision == 'candidate'
+        run: pnpm --filter @elizaos/cloud-worker test:deploy
