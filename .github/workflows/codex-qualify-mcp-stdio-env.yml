@@ -1,0 +1,44 @@
+name: Qualify the exported MCP stdio environment validator
+on:
+  push:
+    branches: [codex/qualify-mcp-stdio-environment-config]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=5c7a7b0206730b24b4096b64e94d8d100aef5abd
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-mcp-stdio-env.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/core-node#build'
+      - run: pnpm --filter @elizaos/core typecheck
+      - run: pnpm --filter @elizaos/core-node typecheck
+      - run: pnpm --filter @elizaos/core exec vitest run test/spawn-env-policy.test.vibe
+      - run: pnpm --filter @elizaos/core-node exec vitest run test/core-node.test.vibe
+      - name: Confirm the ordinary configuration regression on develop
+        run: |
+          git checkout 6c7bd66eb9b9b1671ba74018a3e752c635c98a55 -- packages/core/src/security/spawn-env-policy.vibe
+          pnpm --filter @elizaos/core build
+          if pnpm --filter @elizaos/core-node exec vitest run test/core-node.test.vibe -t 'Reject blocked environment declarations for a stdio MCP server' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          grep -Fq 'AssertionError' /tmp/eliza-prior.log
