@@ -1,0 +1,33 @@
+name: Qualify hosted speech streaming
+on:
+  push:
+    branches: [codex/qualify-hosted-speech-streaming]
+permissions:
+  contents: read
+env:
+  ALCHEMY_FAST_DISTILLED: "1"
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=4d0d7c18ca873ea8dcf1ee656745bf41ad5f3941
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-hosted-speech-streaming.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - run: pnpm --filter @elizaos/cloud-worker typecheck
+      - run: pnpm --filter @elizaos/cloud-worker test
+      - run: pnpm --filter @elizaos/cloud-worker test:deploy
