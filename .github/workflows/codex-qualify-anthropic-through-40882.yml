@@ -1,0 +1,31 @@
+name: Verify published Anthropic and proxy output budgets
+on:
+  push:
+    branches: [codex/qualify-anthropic-through-40882]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed provider source
+        run: |
+          source=d3e42981f9aa21a416356b169b4f3a2bc94ec078
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-anthropic-through-40882.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-anthropic#build'
+      - run: pnpm --filter @elizaos/plugin-anthropic typecheck
+      - run: pnpm --filter @elizaos/plugin-anthropic test
