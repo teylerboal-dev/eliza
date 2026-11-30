@@ -12,7 +12,15 @@ and the Quint models `ChatSdkStreamSettlement` and `sse_segmentation`.
 The shell runs the deployment's `inference` capability gate
 ([the deployment](../deployment.md)), `admitCompletion`, `dispatchVerdict`,
 `M::markDispatched`, the provider and one `closeHold`, each stage's store
-work in its own transaction. The hold's caller is the organization. The
+work in its own transaction on standalone deployments. A cache-backed
+deployment reads the caller, funding lane and catalog from its cached grant.
+It atomically claims the organization's request ID, reserves any account
+funding in the active lease, and records a pending usage receipt before it
+sends the provider request. Completing
+the call stores its terminal outcome there. Background delivery settles the
+ledger once and removes the pending receipt after the transaction commits.
+A pending dispatch with no final outcome takes the usual dispatched timeout
+and the quote. The hold's caller is the organization. The
 shell supplies the validated `Idempotency-Key` UUID, or the server request
 ID when absent, as the model's `requestId`. A repeated key returns
 `409 already_dispatched` before another provider call can start. Wire shapes
@@ -22,7 +30,7 @@ answer is `Cache-Control: no-store`.
 ## Story: Answer a chat completion once and charge it once
 
 > As the developer of an agent's cloud provider, I want each chat completion
-> admitted only when my account can pay for it, sent to the provider once
+> admitted only when my account or its sponsor can pay for it, sent to the provider once
 > and charged once for what it used, so that a refused, cancelled or failed
 > call never costs more than it should.
 
@@ -35,12 +43,14 @@ exactly `acceptedFields`, passed to the provider as sent: an agent's planning
 turn, with its sampling settings, its function tools and tool choice, the
 assistant's earlier tool calls and their tool results, and a
 `prompt_cache_key` of at most 1,024 characters that keeps one
-conversation's turns on the provider's prompt cache. Another field is
-refused `400 invalid_request` with reason `unsupported_field`, and so are
-empty `messages` and an image part with neither a URL nor a data URL (an
-unknown part kind fails the schema the same way). The model is the one
-`Mo::chooseModel` gives. `funding` is read in the hold's transaction: the
-allowance as `E::meteredAllowance` gives it and the free credit balance. A
+conversation's turns on the provider's prompt cache. An unlisted top-level
+field is refused `400 invalid_request` with reason `unsupported_field`;
+empty `messages` and an image part with neither a URL nor a data URL are
+refused `400 invalid_request` (an unknown part kind fails the schema the
+same way). The model is the one `Mo::chooseModel` gives. A standalone hold
+reads `funding` in the hold's transaction: the allowance as
+`E::meteredAllowance` gives it and the free credit balance. Cached admission
+uses the funds still available in the active lease, under the lane in the grant. A
 request refused at the ingress limit or at authentication is answered before
 its plan window is counted or its body read.
 
@@ -157,8 +167,9 @@ when the caller set one, and for a call that set none the smaller of the cap
 and `uncappedHoldTokens` (500, develop's `DEFAULT_OUTPUT_TOKENS`). An uncapped
 call is mostly a short agent turn, so holding the model's full maximum would
 hold far more than it spends and refuse a funded account that still has a few
-cents; settlement charges what was used, beyond the hold from free credits
-([metering](../shared/metering.md)). A
+cents. For account-funded calls, free credits cover usage beyond the hold
+up to the available balance. For sponsored inference, the deployment pays
+the full usage cost ([metering](../shared/metering.md)). A
 model with no configured maximum requires a caller cap. An uncapped request
 for it is refused `400 model_unavailable` before any hold or provider call.
 A side that is negative or over `Mo::maxTokensPerSide` is refused
@@ -207,10 +218,13 @@ pure def lawAnAdmittedCallIsHeldAtItsQuote(ingress: R::Window, auth: RA::Admissi
 }
 ```
 
-### A call reaches the provider only while its caller is connected and its standing and lane are unchanged
+### A connected call dispatches under the standing and lane observed for this request
 
-Just before `M::markDispatched` the shell runs `requestAuth` again and reads
-the lane. A caller who has gone gets no answer (the log records 499), a lost
+A cache-backed request uses the credential standing and funding lane observed
+at its single grant lookup for dispatch. A concurrent revocation or change to
+funding takes effect on later requests after asynchronous validation publishes
+the new grant. A standalone request reads its credential and lane again just
+before dispatch. A caller who has gone gets no answer (the log records 499), a lost
 credential answers what `requestAuth` answers now, a changed lane answers
 `409 billing_state_conflict`, and each releases the hold.
 
@@ -448,10 +462,11 @@ pure def lawOnlyAFailedStreamSendsAnError(deltas: List[int], ending: StreamEndin
 
 ### Reading the provider's stream yields the same events however its bytes were split
 
-The cloud reads the provider's lines for usage and delivered characters: a
-line feed ends a line, carriage returns are dropped, and a non-empty line is
-one event. `src/services/sse.ts` holds this law as its `//@` contract, on
-code points decoded at UTF-8 boundaries.
+The model below captures chunk-boundary invariance for line framing (a line
+feed ends a line, carriage returns are dropped, and a non-empty line is one
+event). `src/services/sse.ts` holds its `//@` contract for full byte-level
+SSE framing (`CR`/`LF`/`CRLF`, `data:` fields, blank-line dispatch, EOF
+flush) and UTF-8 chunk-boundary invariance.
 
 ```quint
 type SseReader = { fragment: List[int], events: List[int] }
