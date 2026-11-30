@@ -1,0 +1,58 @@
+name: Accept reviewed CI specifications
+on:
+  push:
+    branches: [codex/accept-ci-40784-long]
+permissions:
+  contents: read
+jobs:
+  accept:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+      SOURCE: 0dd20ab0bca3cc1ec9ebc801726cc756613cf4ec
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-accept-ci-40784.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - name: Build workspace dependencies
+        run: node vibestack/spec.ts tasks build --continue=dependencies-successful --concurrency=4
+      - name: Recheck and accept the reviewed specifications
+        timeout-minutes: 285
+        run: |
+          set -o pipefail
+          pnpm accept 2>&1 | tee "$RUNNER_TEMP/acceptance-verification.log"
+          git diff --exit-code HEAD -- . ':!spec/lock.json'
+          if git diff --quiet HEAD -- spec/lock.json; then
+            echo '::error::Acceptance did not update the spec lock'
+            exit 1
+          fi
+          git rev-parse HEAD > "$RUNNER_TEMP/acceptance-commit.txt"
+          git hash-object spec/lock.json > "$RUNNER_TEMP/acceptance-blob.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: accepted-ci-spec-lock
+          path: |
+            spec/lock.json
+            ${{ runner.temp }}/acceptance-commit.txt
+            ${{ runner.temp }}/acceptance-blob.txt
+          if-no-files-found: error
+      - name: Keep the acceptance verification log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: acceptance-verification-log
+          path: ${{ runner.temp }}/acceptance-verification.log
+          if-no-files-found: warn
