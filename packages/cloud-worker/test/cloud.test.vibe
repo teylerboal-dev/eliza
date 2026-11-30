@@ -64,7 +64,8 @@ import { realtimeSpeechPerDay, utcDayStart } from "../gen/cloud__billing__plans.
 import { googleMapsFake, tilePng } from "./support/maps-fake.ts"
 import { mapsSweeps } from "../src/services/maps.vibe"
 import { osmFake } from "./support/maps-osm-fake.ts"
-import { refused, type Refused } from "../src/http/refusal.vibe"
+import { authenticate } from "../src/http/request-auth.vibe"
+import { refused, Refused } from "../src/http/refusal.vibe"
 import { matchRoute, type Route } from "../src/http/routes.vibe"
 import { ownsWorkerOnly } from "../src/worker/legacy.vibe"
 import { areas } from "../src/http/server.vibe"
@@ -1831,7 +1832,9 @@ describe("WP6 Speech batch (spec/cloud/services/speech.md)", () => {
     if (undispatched.replayed) throw refused("IdempotencyConflict")
     const grantId = approval.out.at(-1)?.split(" ").at(-1) ?? ""
     const revoked = try printed(operator(cloud, ["grants", "revoke", "--grant-id", grantId, "--reason", "verify dispatch standing"]))
-    const blocked = try cloud.inside(Effect.flip(dispatchWhileStanding(complimentary.headers.authorization, complimentary, undispatched)))
+    const standing = try cloud.inside(authenticate(complimentary.headers.authorization, "ServiceAccess", false))
+    if (standing.kind === "anonymous") throw refused("AuthenticationRequired", "CredentialUnknown")
+    const blocked = try cloud.inside(Effect.flip(dispatchWhileStanding(complimentary.headers.authorization, standing, undispatched)))
     const afterStandingLost = try sql(cloud, "SELECT phase FROM holds WHERE key = $1", [undispatched.key])
     const beforeRevokedCalls = speech.synthesized.length
     const unfundedFresh = try cloud.call("/api/v1/voice/tts", { json: { text: "Another request" }, headers: complimentary.headers })
