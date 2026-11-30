@@ -1,0 +1,31 @@
+name: Qualify complimentary compute
+on:
+  push:
+    branches: [codex/qualify-complimentary-compute]
+permissions:
+  contents: read
+env:
+  ALCHEMY_FAST_DISTILLED: "1"
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Identify the qualified source
+        run: |
+          git rev-parse HEAD^
+          git diff --exit-code HEAD^ HEAD -- . ':!.github/workflows/codex-qualify-complimentary.yml'
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - run: pnpm --filter @elizaos/cloud-worker typecheck
+      - run: pnpm --filter @elizaos/cloud-worker test
+      - run: pnpm --filter @elizaos/cloud-worker test:deploy
