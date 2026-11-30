@@ -1,0 +1,45 @@
+name: Eliza spec acceptance
+
+on:
+  push:
+    branches: [claude/eliza-run-spec-accept]
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+
+jobs:
+  accept:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - name: Build and test before the check
+        env:
+          VITEST_MAX_WORKERS: "2"
+        run: node vibestack/spec.ts tasks build typecheck test test:browser --continue=dependencies-successful --log-order=stream --concurrency=4
+      - name: Record verified spec reviews
+        env:
+          VITEST_MAX_WORKERS: "2"
+        run: |
+          test "$(git diff --name-only HEAD)" = ""
+          pnpm accept
+          git diff --name-only HEAD
+          test "$(git diff --name-only HEAD)" = "spec/lock.json"
+          mkdir -p "$RUNNER_TEMP/spec-acceptance"
+          cp spec/lock.json "$RUNNER_TEMP/spec-acceptance/lock.json"
+          git rev-parse HEAD^ > "$RUNNER_TEMP/spec-acceptance/source-commit"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: accepted-spec-ledger
+          path: ${{ runner.temp }}/spec-acceptance
+          if-no-files-found: warn
+          retention-days: 2
