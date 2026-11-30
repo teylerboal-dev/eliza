@@ -1,0 +1,42 @@
+name: Qualify offline IP address classification
+on:
+  push:
+    branches: [codex/qualify-core-address-classification]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=1b5c92fb7e525e5ed467b0562c695c54c67a07db
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-core-address.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/core#build'
+      - run: pnpm --filter @elizaos/core typecheck
+      - run: pnpm --filter @elizaos/core exec vitest run test/ssrf.test.vibe
+      - name: Confirm the same defensive fixture on the author source
+        run: |
+          git checkout 267b6021d74ef420a57dfd53b8fda4050c850d22 -- packages/core/src/network/ssrf.vibe
+          if pnpm --filter @elizaos/core exec vitest run test/ssrf.test.vibe >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
