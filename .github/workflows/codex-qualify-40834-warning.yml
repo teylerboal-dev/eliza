@@ -1,0 +1,161 @@
+name: Qualify Chromium list publication warning
+on:
+  push:
+    branches: [codex/qualify-40834-native-warning-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  warning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=b7cde1dc685ca83e73c4e540be6db4b0bf42ac16
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-40834-warning.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/os#build'
+      - run: pnpm --filter @elizaos/os typecheck
+      - run: pnpm --filter @elizaos/os exec vitest run test/browser-protection-warning.test.ts
+      - name: Compare the warning using Chromium's installed extension
+        run: |
+          comparison="$GITHUB_WORKSPACE/packages/os/warning-evidence"
+          mkdir -p "$comparison"/{before,proposed,candidate,candidate-packed/packages/os/dist}
+          git archive 6c7bd66eb9b9b1671ba74018a3e752c635c98a55 packages/os/browser/protection | tar -x -C "$comparison/before"
+          git archive 4c054f4a7a57dc7be069cfd25a7bc39ec77dd7b7 packages/os/browser/protection | tar -x -C "$comparison/proposed"
+          git archive b7cde1dc685ca83e73c4e540be6db4b0bf42ac16 packages/os/browser/protection | tar -x -C "$comparison/candidate"
+          mkdir -p "$comparison/candidate-packed/packages/os/browser"
+          cp -R "$comparison/candidate/packages/os/browser/protection" "$comparison/candidate-packed/packages/os/browser/"
+          cp -R packages/os/gen "$comparison/candidate/packages/os/"
+          cp -R packages/os/dist/gen "$comparison/candidate-packed/packages/os/dist/"
+          cat > "$comparison/compare.mjs" <<'ELIZA_WARNING_COMPARISON'
+          import assert from 'node:assert/strict';
+          import { once } from 'node:events';
+          import { createServer } from 'node:http';
+          import { join } from 'node:path';
+          import { fileURLToPath, pathToFileURL } from 'node:url';
+          import { chromium } from 'playwright';
+
+          const root = fileURLToPath(new URL('.', import.meta.url));
+          const [ revision, caseName, desktop ] = process.argv.slice(2);
+          const variant = [revision, caseName, ...(desktop ? [desktop] : [])].join('-');
+          const isRepaired = revision.startsWith('candidate');
+          const alternative = caseName === 'undated';
+          const now = Date.parse('2026-11-30T12:00:00Z');
+          const oldest = Date.parse('2026-10-02T15:30:28Z');
+          const siteRequests = [];
+          const sample = (label) => Array.from({ length: 1000 }, (_, n) => `${n}.${label}.example.test`).join('\n');
+          const server = createServer((req, res) => {
+            const host = req.headers.host;
+            if (req.url === '/feed-one') {
+              res.writeHead(200, { 'Content-Type':'text/plain', 'Last-Modified':new Date(oldest).toUTCString() });
+              return res.end('listed.example.test\n' + sample('first'));
+            }
+            if (req.url === '/feed-two') {
+              res.writeHead(200, { 'Content-Type':'text/plain', ...(alternative ? {} : { 'Last-Modified':new Date(now - 3600000).toUTCString() }) });
+              return res.end(sample('second'));
+            }
+            if (req.url === '/start') {
+              res.writeHead(200, { 'Content-Type':'text/html' });
+              return res.end(`<a href="http://listed.example.test:${server.address().port}/listed">Trigger warning</a>`);
+            }
+            if (req.url === '/listed') {
+              siteRequests.push(host);
+              res.writeHead(200, { 'Content-Type':'text/plain' });
+              return res.end('Training site');
+            }
+            res.writeHead(404);
+            res.end();
+          });
+          server.listen(0, '127.0.0.1');
+          await once(server, 'listening');
+          const endpoint = `http://127.0.0.1:${server.address().port}`;
+          const assets = join(root, `assets-${variant}`);
+          const { buildBrowserProtection } = await import(pathToFileURL(join(root, revision, 'packages/os/browser/protection/build.mjs')));
+          let browser;
+          try {
+            await buildBrowserProtection(assets, { feeds: [
+              { id:'primary', url:`${endpoint}/feed-one`, source:'Phishing.Database', notice:'phishing-database.txt', license:'MIT' },
+              { id:'secondary', url:`${endpoint}/feed-two`, source:'HaGeZi TIF Mini', notice:'hagezi-gpl-3.0.txt', license:'GPL-3.0' }
+            ] });
+            browser = await chromium.launchPersistentContext(join(root, `profile-${variant}`), {
+              channel:'chromium', headless:true, viewport: desktop ? { width:1280, height:900 } : { width:393, height:873 }, recordVideo:{ dir:join(root, `video-${variant}`) }, deviceScaleFactor:1, colorScheme:'light',
+              args:[`--disable-extensions-except=${assets}`, `--load-extension=${assets}`, '--host-resolver-rules=MAP *.example.test 127.0.0.1', '--no-proxy-server']
+            });
+            const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker', { timeout:10000 });
+            let protection;
+            for (let i=0; i<80; i++) {
+              ({ protection } = await worker.evaluate(() => chrome.storage.local.get('protection')));
+              if (protection?.ruleCount) break;
+              await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            assert.equal(protection?.status, 'current');
+            assert.ok(protection.ruleCount > 0);
+            assert.equal(protection.publishedAt ?? null, alternative && !isRepaired ? null : oldest);
+            const page = browser.pages()[0] ?? await browser.newPage();
+            const target = `http://listed.example.test:${server.address().port}/listed`;
+            await page.clock.setFixedTime(new Date(now));
+            await page.goto(endpoint + '/start');
+            await Promise.all([page.waitForURL('chrome-extension://**/warning.html#**'), page.getByRole('link').click()]);
+            await page.waitForFunction(() => document.querySelector('#status')?.textContent?.length > 0);
+            const status = await page.getByRole('status').textContent();
+            const back = await page.getByRole('button', { name:'Go back' }).boundingBox();
+            const dimensions = await page.evaluate(() => ({
+              scrollWidth:document.documentElement.scrollWidth, innerWidth, scrollHeight:document.documentElement.scrollHeight, innerHeight
+            }));
+            assert.equal(dimensions.scrollWidth, dimensions.innerWidth);
+            assert.ok(back.y + back.height < dimensions.innerHeight);
+            assert.deepEqual(siteRequests, []);
+            await page.screenshot({ path: join(root, `warning-${variant}.png`) });
+            await page.getByText('I think this is a mistake').click();
+            const confirm = page.getByRole('button', { name:'Open this page temporarily' });
+            assert.equal(await confirm.isVisible(), false);
+            await page.getByRole('button', { name:'Open anyway…' }).click();
+            assert.equal(await confirm.isVisible(), true);
+            assert.deepEqual(siteRequests, []);
+            await page.getByRole('button', { name:'Cancel' }).click();
+            assert.equal(await confirm.isVisible(), false);
+            assert.deepEqual(siteRequests, []);
+            await page.getByRole('button', { name:'Open anyway…' }).click();
+            await Promise.all([page.waitForURL(target), confirm.click()]);
+            assert.equal(await page.getByText('Training site', {exact:true}).isVisible(), true);
+            assert.equal(siteRequests.length, 1);
+            await page.goto(endpoint + '/start');
+            await Promise.all([page.waitForURL('chrome-extension://**/warning.html#**'), page.getByRole('link').click()]);
+            assert.equal(siteRequests.length, 1);
+            console.log(JSON.stringify({ revision, caseName, protection, status, networkRequestsAfterConfirm:siteRequests.length, back, dimensions }));
+          } finally {
+            await browser?.close();
+            server.close();
+          }
+          ELIZA_WARNING_COMPARISON
+          {
+            node "$comparison/compare.mjs" proposed undated
+            node "$comparison/compare.mjs" candidate undated
+            node "$comparison/compare.mjs" before undated desktop
+            node "$comparison/compare.mjs" candidate-packed undated desktop
+          } | tee "$comparison/journey.log"
+      - name: Upload before-and-after evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: warning-before-and-after
+          path: |
+            packages/os/warning-evidence/warning-*.png
+            packages/os/warning-evidence/video-*/*.webm
+            packages/os/warning-evidence/journey.log
+          if-no-files-found: error
