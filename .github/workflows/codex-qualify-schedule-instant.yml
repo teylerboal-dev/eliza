@@ -1,0 +1,43 @@
+name: Qualify scheduled task instant validation
+on:
+  push:
+    branches: [codex/qualify-schedule-instant]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  exact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=630845a7cfbfcdbba10dfd4f04643c7c7d1cb275
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-schedule-instant.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/agent-host#build'
+      - run: pnpm --filter @elizaos/agent-host typecheck
+      - run: pnpm --filter @elizaos/agent-host exec vitest run test/scheduled-tasks.test.vibe test/schedule-triggers.test.vibe
+      - name: Confirm the author revision fails the compatibility regression
+        run: |
+          git checkout 4335187e07e31f7c00113dcc8881db0701ea2512 -- packages/agent-host/src/schedule/scheduled-tasks.vibe
+          if pnpm --filter @elizaos/agent-host exec vitest run test/scheduled-tasks.test.vibe test/schedule-triggers.test.vibe >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'Schedule instant parsing refuses' /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
