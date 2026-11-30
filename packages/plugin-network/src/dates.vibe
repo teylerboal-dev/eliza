@@ -11,9 +11,14 @@ type Reading =
   | { readonly kind: "weekday"; readonly weekday: number; readonly nextWeek: boolean }
   | { readonly kind: "dayOfMonth"; readonly dayOfMonth: number }
 
+const isoDateOrInstant = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/u
+
 export function isoEpochDay(value: string | undefined): number {
   if (value === undefined || value === "") return absentDay
-  if (!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/u.test(value)) return -2
+  const writtenDay = isoDateOrInstant.exec(value)?.[1]
+  if (writtenDay === undefined) return -2
+  const midnight = Date.parse(`${writtenDay}T00:00Z`)
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== writtenDay) return -2
   const parsed = Date.parse(value)
   return Number.isFinite(parsed) ? Math.floor(parsed / dayMs) : -2
 }
