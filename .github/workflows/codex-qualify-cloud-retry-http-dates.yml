@@ -1,0 +1,33 @@
+name: Qualify Cloud client Retry-After parsing
+on:
+  push:
+    branches: [codex/qualify-cloud-retry-http-dates]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE: a39f7bcd860e4e784a223421ea6f318dbbd1cdbb
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-cloud-retry-http-dates.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-cloud-client-retry
+          verification: 'false'
+      - name: Verify actual Cloud client HTTP responses
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/cloud
