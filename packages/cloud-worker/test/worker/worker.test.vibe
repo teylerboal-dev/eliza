@@ -79,7 +79,11 @@ it.live("Use a prepaid completion once during a database outage and settle when 
     try store.transaction((tx) => tx.query("INSERT INTO model_prices (model_id,input_per_1k,cached_input_per_1k,output_per_1k,updated_at) VALUES ('test-chat',450,450,3200,1)"))
     return { caller: signed, empty: try signedCaller({ store }, "edge-empty") }
   }, db)
-  const profile = try sync(() => workerProfile(fakes.url))
+  const profile = try sync(() => {
+    const settings = workerProfile(fakes.url)
+    const staging = settings.environments.staging
+    return { ...settings, environments: { ...settings.environments, staging: { ...staging, speech: { ...staging.speech, provider: "cartesia" } } } }
+  })
   const env = { ...secrets, CLOUD_PROFILE: JSON.stringify(profile), CLOUD_ENVIRONMENT: "staging", DATABASE_URL: database.url,
     CLOUD_IDENTITY_DIGEST: testDatabaseIdentity, PUBLIC_API_ORIGIN: api, WEB_ORIGIN: web, GOOGLE_CLIENT_ID: profile.environments.staging.google.clientId,
     INFERENCE_CACHE_REST_URL: cache.origin, INFERENCE_CACHE_REST_TOKEN: cache.token, CHAT_MODEL: "test-chat", CHAT_INPUT_MICROS_PER_1K: "450", CHAT_OUTPUT_MICROS_PER_1K: "3200" } satisfies CloudBindings
@@ -97,6 +101,10 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   const lifetime = { waitUntil: (work:Promise<unknown>) => { pending.push(work) } }
   const drain = () => promise(async () => { while (pending.length > 0) await Promise.all(pending.splice(0)) })
   const unavailable = {...env, DATABASE_URL:pg.url}
+  const unsupported = try promise(() => worker.fetch(webRequest(api+"/api/v1/voice/tts",{method:"POST",headers:{...caller.headers,"content-type":"application/json"},body:JSON.stringify({text:"Hi",format:"mp3",withTimestamps:true})}),unavailable,lifetime))
+  const refusal = try promise(() => unsupported.json() as Promise<{readonly error:string;readonly reason:string}>)
+  try drain()
+  try check(() => assert.deepEqual([unsupported.status,refusal.error,refusal.reason,speech.synthesized.length,pg.connections,names],[400,"invalid_request","unsupported_field",0,0,[]]))
   const cold = try promise(() => worker.fetch(request(empty.userId,key,false,empty.headers),env,lifetime))
   try promise(() => cold.text())
   try check(() => assert.deepEqual([cold.status,cold.headers.get("x-eliza-admission"),cold.headers.get("retry-after")],[503,"warming","1"]))
@@ -115,11 +123,24 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   const priorConnections = pg.connections
   blocked = true
   names.length = 0
+  const tail = Promise.withResolvers<void>()
+  try addFinalizer(() => sync(() => tail.resolve()))
+  try sync(() => speech.script({ kind: "transfer", response: {
+    status: 200, headers: { "content-type": "audio/mpeg" },
+    chunks: [synthesizedAudio.subarray(0,3),synthesizedAudio.subarray(3)],
+    afterChunk: async (index) => { if (index === 0) await tail.promise }
+  } }))
   const immediate = try promise(() => worker.fetch(voice("tts"),unavailable,lifetime))
-  const firstPcm = try promise(() => immediate.arrayBuffer())
+  const speechReader = try Effect.try(() => immediate.body?.getReader())
+  if (speechReader === undefined) return try Effect.die("synthesis returned no audio")
+  const firstPcm = try promise(() => speechReader.read())
+  try check(() => assert.deepEqual(firstPcm.value,synthesizedAudio.subarray(0,3)))
+  tail.resolve()
+  const remainingPcm = try promise(() => speechReader.read())
+  const endPcm = try promise(() => speechReader.read())
   try check(() => {
     assert.deepEqual([Number(ticketCount),immediate.status,pg.connections-priorConnections,names.filter((name) => name === "EVAL_RO")],[0,200,0,["EVAL_RO"]])
-    assert.deepEqual(new Uint8Array(firstPcm),synthesizedAudio)
+    assert.deepEqual([remainingPcm.value,endPcm.done],[synthesizedAudio.subarray(3),true])
   })
   blocked = false
   resumed.resolve()
@@ -137,10 +158,14 @@ it.live("Use a prepaid completion once during a database outage and settle when 
   names.length = 0
   const one = try promise(() => worker.fetch(request(), unavailable, lifetime))
   const delivered = try promise(() => one.text())
-  const two = try promise(() => worker.fetch(request(), unavailable, lifetime))
-  try promise(() => two.text())
   const streamKey = "00000000-0000-4000-8000-100000000011"
-  const streaming = try promise(() => worker.fetch(request(caller.userId,streamKey,true), unavailable, lifetime))
+  const [two, streaming, sound, hearing] = try promise(() => Promise.all([
+    worker.fetch(request(),unavailable,lifetime),
+    worker.fetch(request(caller.userId,streamKey,true),unavailable,lifetime),
+    worker.fetch(voice("tts"),unavailable,lifetime),
+    worker.fetch(voice("stt"),unavailable,lifetime)
+  ]))
+  try promise(() => two.text())
   const reader = try Effect.try(() => streaming.body?.getReader())
   if (reader === undefined) return try Effect.die("streamed completion returned no body")
   const first = try promise(() => reader.read())
@@ -158,9 +183,7 @@ it.live("Use a prepaid completion once during a database outage and settle when 
     if (frame.done) break
     rest += try Effect.try(() => new TextDecoder().decode(frame.value))
   }
-  const sound = try promise(() => worker.fetch(voice("tts"),unavailable,lifetime))
   const pcm = try promise(() => sound.arrayBuffer())
-  const hearing = try promise(() => worker.fetch(voice("stt"),unavailable,lifetime))
   const transcript = try promise(() => hearing.text())
   try check(() => {
     assert.equal(pg.connections-alreadyConnected,0)

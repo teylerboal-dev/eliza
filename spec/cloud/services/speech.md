@@ -29,6 +29,11 @@ and the NDJSON and multipart codecs are the Effect Schemas of
 > provider could have produced it, so that my agent can talk without
 > surprising me on my bill.
 
+Cloud forwards the first audio bytes or validated timing frame while the
+provider is still generating the rest. An empty or invalid first response
+returns a provider refusal. Disconnecting closes the provider request. An
+interrupted transfer settles as an unclear reply under the metering policy.
+
 ### A synthesis names 1 to 5,000 characters, at most 5,000 of context on each side, a pace from 0.7 to 1.2, a voice and model the profile offers, and MP3 when it asks for timing
 
 `previousText` and `nextText` guide the provider's prosody and are never
@@ -36,7 +41,10 @@ spoken. An absent voice or model is the profile's default; a model is
 offered when it has exactly one price row of 1 to 10,000 µUSD per character.
 Context, a pace, a normalization (`auto`, `on`, `off`) or timing is refused
 `400 invalid_request` with reason `unsupported_field` when the profile's
-provider does not render options; any other fault is `400 invalid_request`.
+provider cannot render the requested options. Cartesia serves untimed MP3
+and WAV. Its timestamp endpoint streams raw PCM with word or phoneme times,
+so it refuses the character-aligned MP3 option before dispatch or billing.
+Other invalid inputs receive `400 invalid_request`.
 
 ```quint
 import types.* from "../shared/types"
