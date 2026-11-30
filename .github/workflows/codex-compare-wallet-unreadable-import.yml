@@ -1,0 +1,39 @@
+name: Compare independent Wallet recovery on the resident socket
+on:
+  push:
+    branches: [codex/compare-wallet-unreadable-import]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  wallet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=b763e464eb4028b88fbb485d890cc271d8c146b1
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-compare-wallet-unreadable-import.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-wallet#build'
+      - run: pnpm --filter @elizaos/plugin-wallet exec vitest run test/wallet.test.vibe -t 'Confirm imported accounts from native'
+      - name: Reproduce the resident socket regression with the prior source
+        run: |
+          git checkout 75dbfa4fe29767557f430f031508107fe4f3b83c -- packages/plugin-wallet/src/keystore.vibe packages/plugin-wallet/src/record.vibe packages/plugin-wallet/src/wallet.vibe
+          if pnpm --filter @elizaos/plugin-wallet exec vitest run test/wallet.test.vibe -t 'Confirm imported accounts from native' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
