@@ -1,0 +1,41 @@
+name: Qualify signed OS release record dates
+on:
+  push:
+    branches: [codex/qualify-os-release-record-written-date]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  signing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=bec0a8732787799e003ee292a5eedd1e64f2e464
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-os-release-date.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/os#build'
+      - run: pnpm --filter @elizaos/os typecheck
+      - run: pnpm --filter @elizaos/os exec vitest run test/signing-record-dates.test.vibe
+      - name: Confirm the same signed record journey on develop
+        run: |
+          git checkout 6c7bd66eb9b9b1671ba74018a3e752c635c98a55 -- packages/os/src/image/ota-device.vibe packages/os/src/image/ota-journal.vibe packages/os/src/image/ota-records.vibe packages/os/src/image/signing-record.vibe
+          if pnpm --filter @elizaos/os exec vitest run test/signing-record-dates.test.vibe >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          grep -F 'AssertionError' /tmp/eliza-prior.log
