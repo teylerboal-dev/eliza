@@ -12,12 +12,12 @@ waits here until the owner opens its review and decides it.
 
 ### A request waits with the exact terms it was asked with
 
-A request names the wallet family, the resolved sender, the asset with
+A request names the wallet family and exact chain, the resolved sender, the asset with
 the symbol its chain gave when it was asked, the recipient and the amount
 in the asset's own units. Omitting the sender chooses the original account
 for the family. An explicitly requested sender must be held by the wallet.
 Earlier requests that kept no address still refer to the immutable original
-account and keep their existing operation identities. A request's number
+account. Earlier requests that kept no chain can only be declined. A request's number
 is issued once and never reused. The desk holds at most
 eight waiting requests, of which the agent's are at most four, so an agent
 cannot bury the owner's own. Waiting changes nothing about a request: the
@@ -27,7 +27,8 @@ review the owner later opens is of these terms and no others.
 import wallet as W from "./index"
 type Asker = OwnerAsks | AgentAsks
 type RequestAccount = PrimaryAccount | ExactAccount({ address: str })
-type TransferRequest = { id: int, family: W::WalletFamily, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker }
+type RequestChain = LegacyChain | RequestedChain({ chainId: str })
+type TransferRequest = { id: int, family: W::WalletFamily, chain: RequestChain, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker }
 type Desk = { waiting: List[TransferRequest], issued: int }
 pure val initial: Desk = { waiting: List(), issued: 0 }
 pure val deskRoom = 8
@@ -42,11 +43,16 @@ pure def requestAccount(sender: RequestAccount, primary: str): str = match sende
   | PrimaryAccount => primary
   | ExactAccount(held) => held.address
 }
-pure def canAsk(d: Desk, family: W::WalletFamily, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker): bool =
+pure def requestChainValid(chain: RequestChain): bool = match chain {
+  | LegacyChain => true
+  | RequestedChain(held) => held.chainId != ""
+}
+pure def canAsk(d: Desk, family: W::WalletFamily, chainId: str, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker): bool =
   d.waiting.length() < deskRoom and (asker == OwnerAsks or agentWaiting(d) < agentRoom) and
-    requestAccountValid(sender) and assetId != "" and symbol != "" and recipient != "" and amount != ""
-pure def ask(d: Desk, family: W::WalletFamily, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker): Desk =
-  { waiting: d.waiting.append({ id: d.issued + 1, family: family, sender: sender, assetId: assetId, symbol: symbol, recipient: recipient, amount: amount, asker: asker }), issued: d.issued + 1 }
+    chainId != "" and requestAccountValid(sender) and assetId != "" and symbol != "" and recipient != "" and amount != ""
+pure def ask(d: Desk, family: W::WalletFamily, chainId: str, sender: RequestAccount, assetId: str, symbol: str, recipient: str, amount: str, asker: Asker): Desk =
+  { waiting: d.waiting.append({ id: d.issued + 1, family: family, chain: RequestedChain({ chainId: chainId }), sender: sender, assetId: assetId, symbol: symbol, recipient: recipient, amount: amount, asker: asker }), issued: d.issued + 1 }
+pure val chainIdValues = Set("", "1", "11155111")
 pure val senderValues = Set(PrimaryAccount).union(Set(ExactAccount({ address: "" }))).union(Set(ExactAccount({ address: "0xC3" })))
 pure val assetIdValues = Set("", "native")
 pure val symbolValues = Set("", "ETH")
@@ -57,10 +63,26 @@ pure def alwaysEveryWaitingRequestWasIssued(d: Desk): bool =
   d.issued >= 0 and d.waiting.every(request => request.id >= 1 and request.id <= d.issued)
 pure def alwaysTheDeskHasRoomForEight(d: Desk): bool = d.waiting.length() <= deskRoom
 pure def alwaysWaitingTermsAreComplete(d: Desk): bool =
-  d.waiting.every(request => requestAccountValid(request.sender) and request.assetId != "" and request.symbol != "" and request.recipient != "" and request.amount != "")
+  d.waiting.every(request => requestChainValid(request.chain) and requestAccountValid(request.sender) and request.assetId != "" and request.symbol != "" and request.recipient != "" and request.amount != "")
 pure def stepAWaitingRequestKeepsItsTerms(before: Desk, after: Desk): bool =
   before.waiting.every(request => not(isWaiting(after, request.id)) or after.waiting.includes(request))
 pure def sometimesARequestWaits(d: Desk): bool = d.waiting.length() > 0
+```
+
+### A request can be reviewed only on the chain recorded when it was asked
+
+A request from another chain or with no recorded chain still waits for the
+owner to decline. It never becomes a review on the wallet's current chain.
+
+```quint
+pure val chainValues = Set(LegacyChain, RequestedChain({ chainId: "" }), RequestedChain({ chainId: "1" }), RequestedChain({ chainId: "11155111" }))
+pure val activeChainValues = chainIdValues
+pure def requestChainMatches(chain: RequestChain, activeChain: str): bool = match chain {
+  | LegacyChain => false
+  | RequestedChain(held) => held.chainId != "" and held.chainId == activeChain
+}
+pure def lawUnknownOrDifferentChainCannotReview(chain: RequestChain, activeChain: str): bool =
+  (chain == LegacyChain or chain != RequestedChain({ chainId: activeChain })) implies not(requestChainMatches(chain, activeChain))
 ```
 
 ### Only the owner's decision takes a request off the desk
@@ -80,5 +102,5 @@ pure def stepOnlyADecisionRemovesARequest(before: Desk, via: str, after: Desk): 
   before.waiting.every(request => isWaiting(after, request.id) or via == "decideRequest")
 pure def stepNumbersAreNeverReused(before: Desk, after: Desk): bool = after.issued >= before.issued
 pure def sometimesADecidedRequestLeaves(d: Desk): bool = d.issued > 0 and d.waiting.length() == 0
-pure val eval_witness_sometimesADecidedRequestLeaves = (("ask", W::EvmWallet, ExactAccount({ address: "0xC3" }), "native", "ETH", "0xB2", "1.5", OwnerAsks), ("decideRequest", 1, true))
+pure val eval_witness_sometimesADecidedRequestLeaves = (("ask", W::EvmWallet, "1", ExactAccount({ address: "0xC3" }), "native", "ETH", "0xB2", "1.5", OwnerAsks), ("decideRequest", 1, true))
 ```

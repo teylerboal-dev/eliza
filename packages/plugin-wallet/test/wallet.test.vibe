@@ -23,7 +23,6 @@ const AMOUNT = "1000000000000000"
 module node {
   import * as NodeServices from "@effect/platform-node/NodeServices"
   import { startAgent } from "@elizaos/agent-host"
-  import { stringToUuid } from "@elizaos/core"
   import { Effect, Redacted, Schema } from "effect"
   import { createHmac, randomBytes, randomUUID } from "node:crypto"
   import { writeFile } from "node:fs/promises"
@@ -130,10 +129,7 @@ module node {
     function revealAt({ family, address }: { family: WalletFamilyName; address: string }) {
       return call(walletPaths.nativeExport, { family, address, ...approval("eliza.native.wallet-export.v1", family, [address]) })
     }
-    function legacyIntentId(agentId: string, recipient: string) {
-      return walletDigest([agentId, stringToUuid(`account:${account.userId}`), "1", "EvmWallet", "native", recipient, "0.001"])
-    }
-    return { start, call, loseReply, preview, finish, revealAt, legacyIntentId }
+    return { start, call, loseReply, preview, finish, revealAt }
   }
 }
 import { damageImportedKey, importedFixtures, nativeWalletHost, rederived } from node
@@ -334,12 +330,13 @@ function holdingsAt({ family, address }: WalletKeyAddress): string {
   return `${walletPaths.holdings}?family=${family}&account=${address}`
 }
 
-it.live('Confirm imported accounts from native, keep them across a restart, recover a lost confirmation, and use exactly the account reviewed (spec/wallet/custody.md, "An authorized import adds one immutable key for its confirmed address"; spec/wallet/custody.md, "A native import preview is short-lived, exact and consumed once"; spec/wallet/custody.md, "A native owner can recover an exact durable import result"; spec/agent/access/auth.md, "Each stage of a wallet key import carries its own native approval"; spec/wallet/requests.md, "A request waits with the exact terms it was asked with"; spec/wallet/index.md, "Inventory and venue observations retain their chain and account scope"; spec/wallet/index.md, "A submitted operation retains one durable binding through reconciliation")', () => effect {
+it.live('Confirm imported accounts from native, keep them across a restart, recover a lost confirmation, and use exactly the account reviewed (spec/wallet/custody.md, "An authorized import adds one immutable key for its confirmed address"; spec/wallet/custody.md, "A native import preview is short-lived, exact and consumed once"; spec/wallet/custody.md, "A native owner can recover an exact durable import result"; spec/agent/access/auth.md, "Each stage of a wallet key import carries its own native approval"; spec/wallet/requests.md, "A request waits with the exact terms it was asked with"; spec/wallet/requests.md, "A request can be reviewed only on the chain recorded when it was asked"; spec/wallet/index.md, "Inventory and venue observations retain their chain and account scope"; spec/wallet/index.md, "A submitted operation retains one durable binding through reconciliation")', () => effect {
   const files = try acquireRelease(sync(() => scratch()), (made) => sync(() => made.remove()))
-  const evm = try acquireRelease(promise(() => startChain()), (chain) => promise(() => chain.close()))
+  const evm = try acquireRelease(promise(() => startChain(1n)), (chain) => promise(() => chain.close()))
   const solana = try acquireRelease(promise(() => startSolanaChain()), (chain) => promise(() => chain.close()))
+  solana.genesisHash = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
   const environment = {
-    WALLET_EVM_RPC_URL: evm.url, WALLET_EVM_CHAIN_ID: "31337",
+    WALLET_EVM_RPC_URL: evm.url, WALLET_EVM_CHAIN_ID: "1",
     WALLET_SOLANA_RPC_URL: solana.url, WALLET_SOLANA_CHAIN_ID: solana.genesisHash,
   }
   const native = try Effect.try(() => nativeWalletHost(files.directory, 1, environment))
@@ -413,7 +410,16 @@ it.live('Confirm imported accounts from native, keep them across a restart, reco
   }))
   const earlier = try Effect.try(() => native.finish("commit", preview))
   try promise(() => agent.stop())
-  const restart = try Effect.try(() => nativeWalletHost(files.directory, 2, environment))
+  const evmRequest = senders.find(({ family }) => family === "evm")
+  if (evmRequest === undefined) return try Effect.die("The wallet did not retain the Ethereum request")
+  const staging = try Effect.try(() => nativeWalletHost(files.directory, 2, { ...environment, WALLET_EVM_CHAIN_ID: "11155111" }))
+  const changedNetwork = try acquireRelease(staging.start, (running) => promise(() => running.stop()))
+  const changedReview = try promise(() => staging.call(`${walletPaths.requests}/${evmRequest.id}/review`, {}))
+  const changedStatus = try promise(() => staging.call(walletPaths.wallet))
+  const changedAccount = (try Effect.try(() => Schema.decodeUnknownSync(WalletStatus)(changedStatus.value))).accounts.find(({ family }) => family === "evm")
+  try Effect.try(() => assert.deepStrictEqual([changedReview.status, changedAccount?.chainId, changedAccount?.address, evm.sent.length], [409, "11155111", primary.address, 0]))
+  try promise(() => changedNetwork.stop())
+  const restart = try Effect.try(() => nativeWalletHost(files.directory, 3, environment))
   const resident = try acquireRelease(restart.start, (running) => promise(() => running.stop()))
   const current = try promise(() => restart.call(walletPaths.wallet))
   const previousLaunch = try promise(() => restart.call(finishAt, earlier))
@@ -441,8 +447,7 @@ it.live('Confirm imported accounts from native, keep them across a restart, reco
   ]))
 
   const oldReview = try promise(() => restart.call(`${walletPaths.requests}/1/review`, {}))
-  const legacy = try Effect.try(() => Schema.decodeUnknownSync(WalletReview)(oldReview.value))
-  const oldIntentId = try Effect.try(() => native.legacyIntentId(agent.status.agentId, evm.recipient))
+  const oldDecline = try promise(() => restart.call(`${walletPaths.requests}/1/decide`, { decision: "decline" }))
   const aggregate = try promise(() => restart.call(walletPaths.holdings))
   const defaults = try Effect.try(() => Schema.decodeUnknownSync(WalletHoldings)(aggregate.value))
   const wrongAccount = try promise(() => restart.call(holdingsAt({ family: "solana", address: first.address })))
@@ -481,7 +486,7 @@ it.live('Confirm imported accounts from native, keep them across a restart, reco
   const originalRef = sent[0]?.status === "submitted" ? sent[0].operationRef : undefined
   try Effect.try(() => assert.deepStrictEqual({
     refused: [unknown.status, wrongAccount.status, wrongApproval.status],
-    legacy: [legacy.account, legacy.intentId],
+    legacy: [oldReview.status, oldDecline.status, oldDecline.value],
     defaultScope: [defaults.account, defaults.holdings.find(({ family, asset }) => family === "evm" && asset === "native")?.atomicUnits],
     scoped,
     requested: senders.map(({ account }) => account),
@@ -494,7 +499,7 @@ it.live('Confirm imported accounts from native, keep them across a restart, reco
     broadcasts: [evm.sent.length, solana.sent.length],
   }, {
     refused: [409, 409, 409],
-    legacy: [primary.address, oldIntentId],
+    legacy: [409, 200, { status: "declined" }],
     defaultScope: [undefined, "1000000000000000000"],
     scoped: addresses.map((account) => ({ account, unread: [], native: account.family === "evm" ? "2000000000000000000" : "2000000000" })),
     requested: addresses.map(({ address }) => address),
@@ -519,12 +524,12 @@ it.live('Confirm imported accounts from native, keep them across a restart, reco
     [{ ...original, importedKeys: [healthy] }, 409, true, 200, healthy.address],
   ))
   try promise(() => resident.stop())
-  const replacement = try Effect.try(() => nativeWalletHost(files.directory, 3, environment, "replacement-wallet-owner"))
+  const replacement = try Effect.try(() => nativeWalletHost(files.directory, 4, environment, "replacement-wallet-owner"))
   const replacementResident = try acquireRelease(replacement.start, (running) => promise(() => running.stop()))
   const revoked = try promise(() => restart.call(walletPaths.activity))
   const otherHistory = try promise(() => replacement.call(walletPaths.activity))
   try promise(() => replacementResident.stop())
-  const restored = try Effect.try(() => nativeWalletHost(files.directory, 4, environment))
+  const restored = try Effect.try(() => nativeWalletHost(files.directory, 5, environment))
   const restoredResident = try acquireRelease(restored.start, (running) => promise(() => running.stop()))
   const restoredHistory = try promise(() => restored.call(walletPaths.activity))
   try Effect.try(() => assert.deepStrictEqual({
