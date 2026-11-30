@@ -66,7 +66,13 @@ export effect function activateAdmission(cache: AdmissionCache) {
   if (try admissionCommands.activate(cache, epoch) === 0) throw refused("ServiceUnavailable")
 }
 
-export effect function warmTickets(cache: AdmissionCache, credential: InferenceCredential, service: CachedService, requested: number, prices: PriceRow[]) {
+export type TicketQuote = { readonly service: CachedService; readonly quote: number }
+
+export function warmTickets(cache: AdmissionCache, credential: InferenceCredential, service: CachedService, requested: number, prices: PriceRow[]) {
+  return warmAdmission(cache, credential, [{ service, quote: requested }], prices)
+}
+
+export effect function warmAdmission(cache: AdmissionCache, credential: InferenceCredential, quotes: readonly TicketQuote[], prices: PriceRow[]) {
   const at = try Clock.currentTimeMillis
   const digest = credential.digest
   const caller = authenticateDigest(credential) catch effect (failure) => {
@@ -80,55 +86,73 @@ export effect function warmTickets(cache: AdmissionCache, credential: InferenceC
   const priceVersion = tokenDigest(JSON.stringify(prices))
   if (prices.some((price) => !published.some((row) => row.modelId === price.modelId && row.inputPer1K === price.inputPer1K && row.outputPer1K === price.outputPer1K && row.cachedInputPer1K === price.cachedInputPer1K))) throw refused("ModelUnavailable")
   const billing = (try Deployment).settings.capabilities.includes("billing")
-  const { policy, availableMicros, validUntil } = try store.transaction(effect (tx) => {
-    if (billing && service === "chat") try activateSponsoredAssignments(tx, caller, at)
+  const { policy, availableMicros, validUntil, sponsoredChat } = try store.transaction(effect (tx) => {
+    if (billing && quotes.some((q) => q.service === "chat")) try activateSponsoredAssignments(tx, caller, at)
     const policy = try readPolicy(tx, caller.organizationId, at)
     const period = try readLatestPeriod(tx, caller.organizationId, at)
-    const allowance = claimsAllowance(policy, period, at) ? period.available : 0
+    const planEnd = policy.ends.tag === "PlanEndsAt" ? policy.ends.endsAtMs : Infinity
+    const allowance = at < planEnd && claimsAllowance(policy, period, at) ? period.available : 0
     const credits = creditAvailable(try readFunds(tx, caller.organizationId, false))
-    const validUntil = Math.min(projectionEnd(caller, at), policy.ends.tag === "PlanEndsAt" ? policy.ends.endsAtMs : Infinity, allowance > 0 ? period.endsAt : Infinity)
-    return { policy, availableMicros: credits + allowance, validUntil }
+    const validUntil = Math.min(projectionEnd(caller, at), planEnd > at ? planEnd : Infinity, allowance > 0 ? period.endsAt : Infinity)
+    return { policy, availableMicros: credits + allowance, validUntil, sponsoredChat: at < planEnd && policy.sponsoredInference }
   })
-  if (service !== "chat") {
+  if (quotes.some((q) => q.service !== "chat")) {
     const day = Math.floor(at / 86_400_000)
     const [usage] = try store.transaction((tx) => tx.query("SELECT used_ms FROM speech_usage_days WHERE user_id=$1 AND usage_day=$2", [caller.userId, day * 86_400_000]))
     try admissionCommands.day(cache, caller.userId, day, usage === undefined ? 0 : toInt(usage.used_ms))
   }
   try activateAdmission(cache)
-  try admissionCommands.credential(cache, digest, { principal: caller, priceVersion, checkedAt: at, validUntil, availableMicros, sponsoredChat: policy.sponsoredInference,
+  try admissionCommands.credential(cache, digest, { principal: caller, priceVersion, checkedAt: at, validUntil, availableMicros, sponsoredChat,
     chatRpm: planRpm(policy.planKey, "CompletionsRequests"), standardRpm: planRpm(policy.planKey, "StandardRequests") })
-  const quote = Math.max(1, requested)
-  const available = try admissionCommands.available(cache, poolOf(caller), service, quote)
-  if (available > 0) try admissionCommands.ceiling(cache, poolOf(caller), service, quote)
-  if (available >= readyTickets) return
-  const tickets = try store.transaction(effect (tx) => {
-    try tx.query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE", [caller.organizationId])
-    try tx.query("SELECT set_config('eliza.issuing_cached_ticket','yes',true)")
-    const pending = try tx.query("SELECT count(*) AS n FROM cached_service_tickets WHERE organization_id=$1 AND user_id=$2 AND service=$3 AND reconciled_at IS NULL AND expires_at>$4", [caller.organizationId, caller.userId, service, at])
-    const count = Math.min(readyTickets - available, readyTickets * 4 - toInt(pending[0]?.n))
-    const offers: Array<{ readonly key:string; readonly quote:number; readonly until:number }> = []
-    let short = false
-    for (let i = 0; i < count; i++) {
-      const key = { service: service === "chat" ? "MeteredInference" as const : "MeteredSpeech" as const, caller: caller.organizationId, requestId: newId(), part: { tag: "WholeRequest" as const } }
-      try tx.query("SAVEPOINT cached_ticket_reservation")
-      const ticket = reserveIn(tx, caller, key, quote, at) catch effect (failure) => {
-        if (!(failure instanceof Refused) || failure.refusal.code !== "InsufficientCredits") throw failure
-        try tx.query("ROLLBACK TO SAVEPOINT cached_ticket_reservation")
-        return undefined
+  const pool = poolOf(caller)
+  const needs = try Effect.forEach(quotes, effect (requested) => {
+    const quote = Math.max(1, requested.quote)
+    const service = requested.service
+    const available = try admissionCommands.available(cache, pool, service, quote)
+    if (available > 0) try admissionCommands.ceiling(cache, pool, service, quote)
+    return { service, quote, available, short: false }
+  }, { concurrency: "unbounded" })
+  effect function fill(lanes: typeof needs, target: number) {
+    const missing = lanes.filter((lane) => !lane.short && lane.available < target)
+    if (missing.length === 0) return
+    const tickets = try store.transaction(effect (tx) => {
+      try tx.query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", [caller.organizationId])
+      try tx.query("SELECT set_config('eliza.issuing_cached_ticket','yes',true)")
+      const offers: Array<{ readonly lane: typeof needs[number]; readonly key: string; readonly until: number }> = []
+      for (const lane of missing) {
+        const { service, quote, available } = lane
+        const pending = try tx.query("SELECT count(*) AS n FROM cached_service_tickets WHERE organization_id=$1 AND user_id=$2 AND service=$3 AND reconciled_at IS NULL AND expires_at>$4", [caller.organizationId, caller.userId, service, at])
+        const count = Math.min(target - available, readyTickets * 4 - toInt(pending[0]?.n))
+        for (let i = 0; i < count; i++) {
+          const key = { service: service === "chat" ? "MeteredInference" as const : "MeteredSpeech" as const, caller: caller.organizationId, requestId: newId(), part: { tag: "WholeRequest" as const } }
+          try tx.query("SAVEPOINT cached_ticket_reservation")
+          const ticket = reserveIn(tx, caller, key, quote, at) catch effect (failure) => {
+            if (!(failure instanceof Refused) || failure.refusal.code !== "InsufficientCredits") throw failure
+            try tx.query("ROLLBACK TO SAVEPOINT cached_ticket_reservation")
+            return undefined
+          }
+          try tx.query("RELEASE SAVEPOINT cached_ticket_reservation")
+          if (ticket === undefined) { lane.short = true; break }
+          const until = Math.min(at + fundingLifetime, caller.kind === "deviceKey" ? caller.expiresAt : caller.accessExpiresAt)
+          try tx.query("INSERT INTO cached_service_tickets (hold_key,organization_id,user_id,service,quote_limit,expires_at) VALUES ($1,$2,$3,$4,$5,$6)", [ticket.key,caller.organizationId,caller.userId,service,quote,until])
+          offers.push({ lane, key: ticket.key, until })
+        }
       }
-      try tx.query("RELEASE SAVEPOINT cached_ticket_reservation")
-      if (ticket === undefined) { short = true; break }
-      const until = Math.min(at + fundingLifetime, caller.kind === "deviceKey" ? caller.expiresAt : caller.accessExpiresAt)
-      try tx.query("INSERT INTO cached_service_tickets (hold_key,organization_id,user_id,service,quote_limit,expires_at) VALUES ($1,$2,$3,$4,$5,$6)", [ticket.key,caller.organizationId,caller.userId,service,quote,until])
-      offers.push({ key: ticket.key, quote, until })
-    }
-    return { offers, short }
-  })
-  if (tickets.short) try admissionCommands.short(cache, poolOf(caller), service, quote)
-  for (const ticket of tickets.offers) {
-    try admissionCommands.ticket(cache, poolOf(caller), service, ticket.key, ticket.until, ticket.quote)
+      return offers
+    })
+    try Effect.forEach(tickets, effect (ticket) => {
+      const { service, quote } = ticket.lane
+      try admissionCommands.ticket(cache, pool, service, ticket.key, ticket.until, quote)
+      ticket.lane.available += 1
+    }, { concurrency: "unbounded", discard: true })
+    try Effect.forEach(missing, effect (lane) => {
+      if (lane.short) try admissionCommands.short(cache, pool, lane.service, lane.quote)
+      if (lane.available > 0) try admissionCommands.ceiling(cache, pool, lane.service, lane.quote)
+    }, { concurrency: "unbounded", discard: true })
   }
-  if (tickets.offers.length > 0) try admissionCommands.ceiling(cache, poolOf(caller), service, quote)
+  const speech = needs.filter((lane) => lane.service !== "chat")
+  if (speech.length === 2) try fill(speech, 1)
+  try fill(needs, readyTickets)
 }
 
 export effect function reconcileTicket(cache: AdmissionCache, key: string) {

@@ -47,9 +47,8 @@ import { secrets } from "./support/profile.ts"
 import { leasedCaller, signedCaller } from "./support/caller.vibe"
 import { callCloud, callDeclaring, openCloud } from "./support/http.ts"
 import { serveAdmissionCache } from "./support/admission-cache.ts"
-import { cachedSpeechRoutes } from "../src/worker/cached-speech.vibe"
-import { type Warm } from "../src/worker/paid-request.vibe"
-import { activateAdmission, warmTickets, reconcileTicket } from "../src/worker/ticket-accounting.vibe"
+import { cachedSpeechRoutes, type WarmSpeech } from "../src/worker/cached-speech.vibe"
+import { activateAdmission, warmAdmission, reconcileTicket } from "../src/worker/ticket-accounting.vibe"
 import { speechFake, spokenTranscript } from "./support/fake-speech.ts"
 import { holdFirstTtsClose } from "./support/held-provider-close.ts"
 import { oneSecondWav, recordingBytes, recordingForm } from "./support/recording.ts"
@@ -1639,10 +1638,20 @@ describe("WP6 Speech realtime (spec/cloud/services/speechRelay.md)", () => {
     const releaseWrites = try Deferred.make<void>()
     const controlBlocked = try Deferred.make<void>()
     const cacheReads: string[] = []
-    let stage = "control"
+    const priorityFunded = try Deferred.make<void>()
+    const fillLater = try Deferred.make<void>()
+    try addFinalizer(() => Deferred.succeed(fillLater, undefined))
+    let stage = "first-window"
     const operation = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ op: Schema.String })))
     const duringAudio = (args: readonly (string | number)[]) => {
-      if (stage === "control") return
+      if (stage === "first-window") {
+        if (typeof args[1] === "string" && args[1].includes("..'funded:'..")) return runPromise(effect {
+          try Deferred.succeed(priorityFunded, undefined)
+          try Deferred.await(fillLater)
+        })
+        return
+      }
+      if (stage === "control" || stage === "renewal") return
       const input = operation(args[4])
       if (Option.isSome(input) && input.value.op === "consent") return runPromise(effect {
         try Deferred.succeed(controlBlocked, undefined)
@@ -1652,7 +1661,17 @@ describe("WP6 Speech realtime (spec/cloud/services/speechRelay.md)", () => {
       cacheReads.push(stage+":"+String(args[0]))
       if (args[0] !== "EVAL_RO") return runPromise(Deferred.await(releaseWrites))
     }
-    const gateway = try acquireRelease(tryPromise(() => serveAdmissionCache(duringAudio)), (running) => promise(() => running.close()))
+    const renewalHeld = try Deferred.make<void>()
+    const releaseRenewal = try Deferred.make<void>()
+    try addFinalizer(() => Deferred.succeed(releaseRenewal, undefined))
+    const afterCommand = (args: readonly (string | number)[]) => {
+      const input = operation(args[4])
+      if (stage === "renewal" && Option.isSome(input) && input.value.op === "window") return runPromise(effect {
+        try Deferred.succeed(renewalHeld, undefined)
+        try Deferred.await(releaseRenewal)
+      })
+    }
+    const gateway = try acquireRelease(tryPromise(() => serveAdmissionCache(duringAudio, afterCommand)), (running) => promise(() => running.close()))
     const cache = { origin: gateway.origin, token: gateway.token, namespace: "{admission:speech-journey}:" }
     const speech = try sync(() => speechFake())
     const cloud = try testCloud({ mount: (fakes) => speech.install(fakes) })
@@ -1660,8 +1679,8 @@ describe("WP6 Speech realtime (spec/cloud/services/speechRelay.md)", () => {
     try cloud.inside(activateAdmission(cache))
     try cloud.inside(addCredits({ organizationId: caller.organizationId, amount: 2_000_000, requestKey: "cached-speech-funds" }))
     const background: Promise<unknown>[] = []
-    const warm: Warm = (service, quote, credential) => {
-      background.push(runPromise(cloud.inside(warmTickets(cache, credential, service, quote, []))))
+    const warm: WarmSpeech = (quotes, credential) => {
+      background.push(runPromise(cloud.inside(warmAdmission(cache, credential, quotes, []))))
     }
     const receipts = try Queue.unbounded<string>()
     const reconcile = (key: string) => { background.push(runPromise(effect {
@@ -1677,14 +1696,17 @@ describe("WP6 Speech realtime (spec/cloud/services/speechRelay.md)", () => {
     const url = try serveOnStore({ ...cloud, store: refusedDatabase }, routes, undefined, paid)
     const post = (path: string, json: object) => promise(() => callCloud(url, route + path, { method: "POST", json, headers: caller.headers }))
     const first = try post("/consent", {})
-    try promise(flush)
+    try Deferred.await(priorityFunded)
+    const initial = try sql(cloud, "SELECT service,count(*) AS n FROM cached_service_tickets WHERE organization_id=$1 GROUP BY service ORDER BY service", [caller.organizationId])
     const consent = try post("/consent", {})
     const nonce = try Schema.decodeUnknownEffect(Schema.Struct({ consentNonce: Schema.String }))(consent.body)
     const minted = try post("/session", nonce)
     const lease = try Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.String, sessionId: Schema.String }))(minted.body)
     const again = try post("/session", nonce)
-    const socket = try acquireRelease(promise(() => openRelay(url, lease.sessionId)), (relay) => sync(() => relay.close()))
+    stage = "control"
+    try Deferred.succeed(fillLater, undefined)
     try promise(flush)
+    const socket = try acquireRelease(promise(() => openRelay(url, lease.sessionId)), (relay) => sync(() => relay.close()))
     try addFinalizer(() => Deferred.succeed(releaseWrites, undefined))
     stage = "hello"
     const waitingConsent = try forkChild(post("/consent", {}))
@@ -1707,14 +1729,39 @@ describe("WP6 Speech realtime (spec/cloud/services/speechRelay.md)", () => {
     try promise(flush)
     const usage = try sql(cloud, "SELECT used_ms FROM speech_usage_days WHERE user_id=$1", [caller.userId])
     const charged = try sql(cloud, "SELECT service FROM cached_service_tickets WHERE organization_id=$1 AND reconciled_at IS NOT NULL ORDER BY service", [caller.organizationId])
+    const abandonedConsent = try post("/consent", {})
+    const abandonedMint = try post("/session", try Schema.decodeUnknownEffect(Schema.Struct({ consentNonce: Schema.String }))(abandonedConsent.body))
+    const abandoned = try Schema.decodeUnknownEffect(Schema.Struct({ sessionId: Schema.String }))(abandonedMint.body)
+    const pair = try Schema.decodeUnknownEffect(Schema.Array(Schema.String))(try promise(() => gateway.command("HMGET",cache.namespace+"speech:session:"+abandoned.sessionId,"1:stt","1:tts")))
+    const abandonedRevoke = try post("/session/"+abandoned.sessionId+"/revoke", {})
+    const reusable = try promise(() => Promise.all(["stt","tts"].map((direction,index) => gateway.command("ZSCORE",cache.namespace+"tickets:"+caller.organizationId+":"+caller.userId+":"+direction,pair[index]))))
+    const another = try post("/consent", {})
+    const anotherNonce = try Schema.decodeUnknownEffect(Schema.Struct({ consentNonce: Schema.String }))(another.body)
+    const anotherMint = try post("/session", anotherNonce)
+    const lease2 = try Schema.decodeUnknownEffect(Schema.Struct({ token: Schema.String, sessionId: Schema.String }))(anotherMint.body)
+    const sessionKey = cache.namespace+"speech:session:"+lease2.sessionId
+    try promise(() => gateway.command("HSET",sessionKey,"deadline",Date.now()+12_000))
+    stage = "renewal"
+    const expiring = try acquireRelease(promise(() => openRelay(url, lease2.sessionId)), (relay) => sync(() => relay.close()))
+    try sync(() => expiring.send({ t: "hello", token: lease2.token, errorReasons: true, extend: true }))
+    try promise(() => expiring.until((frame) => frame.kind === "text" && frame.frame.t === "ready"))
+    try Deferred.await(renewalHeld)
+    const renewalKeys = try Schema.decodeUnknownEffect(Schema.Array(Schema.String))(try promise(() => gateway.command("HMGET",sessionKey,"2:stt","2:tts")))
+    const hardEnd = try timeout(promise(() => expiring.until((frame) => frame.kind === "close")), "18 seconds")
+    try Deferred.succeed(releaseRenewal, undefined)
+    const released = [try Queue.take(receipts), try Queue.take(receipts), try Queue.take(receipts), try Queue.take(receipts)]
+    try promise(flush)
+    const expiredReceipts = try sql(cloud, "SELECT count(*) AS n FROM usage_records WHERE hold_key IN ($1,$2) AND outcome='released' AND charged=0", renewalKeys)
     try check(() => assert.deepStrictEqual({
-      cacheReads, resumedControl: resumedControl.status, warm: [first.status, first.headers["x-eliza-admission"]], admitted: [consent.status, minted.status],
+      unusedMint: [abandonedRevoke.status,reusable.every((quote) => Number(quote)>0)],
+      cutoff: hardEnd.some((frame) => frame.kind === "close"), released: new Set(released).size, unused: Number(expiredReceipts[0]?.n),
+      initial: initial.map((row) => [row.service,Number(row.n)]), cacheReads, resumedControl: resumedControl.status, warm: [first.status, first.headers["x-eliza-admission"]], admitted: [consent.status, minted.status],
       retry: again.status, ready: opened.some((frame) => frame.kind === "text" && frame.frame.t === "ready"),
       heard: heard.some((frame) => frame.kind === "text" && (frame.frame.event as { transcript?: string } | undefined)?.transcript === spokenTranscript),
       receipts: new Set(settled).size, usage: usage.map((row) => Number(row.used_ms)), services: charged.map((row) => row.service),
       audio: rendered.some((frame) => frame.kind === "binary"), revoked: revoked.status,
       closed: ended.some((frame) => frame.kind === "close")
-    }, { cacheReads: ["hello:EVAL_RO"], resumedControl: 200, warm: [503,"warming"], admitted: [200,200], retry: 403, ready: true, heard: true, receipts: 2, usage: [60000], services: ["stt","tts"], audio: true, revoked: 200, closed: true }))
+    }, { unusedMint: [200,true], cutoff: true, released: 4, unused: 2, initial: [["stt",1],["tts",1]], cacheReads: ["hello:EVAL_RO"], resumedControl: 200, warm: [503,"warming"], admitted: [200,200], retry: 403, ready: true, heard: true, receipts: 2, usage: [60000], services: ["stt","tts"], audio: true, revoked: 200, closed: true }))
   }), 240_000)
   it.effect('A listening socket that closes before connected ends the relay as unavailable (spec/cloud/services/speechRelay.md, "Story: Speak the relay protocol on one socket")', () => scoped(effect {
     const { speech, cloud } = try relayCloud({ sendSttConnected: false })

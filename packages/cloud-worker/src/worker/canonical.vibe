@@ -12,7 +12,7 @@ import { PageTemplates } from "../pages/templates.vibe"
 import { renderedTemplate } from "../pages/rendered.ts"
 import { ProviderSockets, realtimeOpenBudget } from "../providers/speech.vibe"
 import { guardProviderWebSocket } from "../providers/socket.ts"
-import { capabilityEnabled, Deployment, deploymentLayer, parseEnvironment, parseProfile, requireSecrets, specProfile, type CloudEnvironment, type CloudProfile } from "@elizaos/cloud"
+import { capabilityEnabled, type Deployment, deploymentLayer, parseEnvironment, parseProfile, requireSecrets, specProfile, type CloudEnvironment, type CloudProfile } from "@elizaos/cloud"
 import { Store, StoreFailure } from "../store/connection.vibe"
 import { observeIdentity } from "../store/identity.vibe"
 import { WorkerRequest, WorkerResponse, type WorkerLifetime } from "../worker-platform.ts"
@@ -20,12 +20,12 @@ import { clientStore, closeCloudDatabase, openCloudDatabase, type WorkerDatabase
 import { legacyGmailResponse, type LegacyBindings } from "./legacy.vibe"
 import { sweepDeviceOffers } from "../identity.vibe"
 import { warmClefEntry } from "./cached-clef.vibe"
-import { cachedSpeechRoutes } from "./cached-speech.vibe"
+import { cachedSpeechRoutes, type WarmSpeech } from "./cached-speech.vibe"
 import { matchRoute } from "../http/routes.vibe"
 import { admissionCommands } from "./redis-admission.vibe"
 import { configuredCache, paidCache, pricesOf, type CacheBindings, type Warm, type Reconcile, type AfterResponse } from "./paid-request.vibe"
-import { reconcileDueTickets, reconcileTicket, warmTickets } from "./ticket-accounting.vibe"
-import { inferenceCredential, type InferenceCredential } from "../http/request-auth.vibe"
+import { reconcileDueTickets, reconcileTicket, warmAdmission, warmTickets, type TicketQuote } from "./ticket-accounting.vibe"
+import type { InferenceCredential } from "../http/request-auth.vibe"
 import { dueSweeps, relayRoutes, workerRoutes } from "./routes.vibe"
 import { dialSocket, socketPair } from "./sockets.ts"
 import type { Registration } from "../../gen/cloud__nativeClients__registry.effect.vibe"
@@ -161,12 +161,10 @@ export function warmEntry(env: ProfileBindings, credential: InferenceCredential)
     const prices = pricesOf(env)
     const talk = ready.profile.environments[ready.environment].speech
     const chat = prices[0]
-    const services = [
-      ...(chat === undefined ? [] : [warmTickets(cache, credential, "chat", Math.ceil(2048 * chat.outputPer1K / 1000 + 8192 * chat.inputPer1K / 1000), prices)]),
-      ...(talk === undefined ? [] : [warmTickets(cache, credential, "stt", 60 * talk.stt.microsPerSecond, prices),
-        warmTickets(cache, credential, "tts", 4096 * talk.tts.microsPerCharacter, prices)])
-    ]
-    try promise(() => Promise.all([warmClefEntry(env,cache,credential), inControlPlane(env, ready, Effect.all(services,{ concurrency: 2, discard: true }))]))
+    const quotes: TicketQuote[] = []
+    if (talk !== undefined) quotes.push({ service: "stt", quote: 60 * talk.stt.microsPerSecond }, { service: "tts", quote: 4096 * talk.tts.microsPerCharacter })
+    if (chat !== undefined) quotes.push({ service: "chat", quote: Math.ceil(2048 * chat.outputPer1K / 1000 + 8192 * chat.inputPer1K / 1000) })
+    try promise(() => Promise.all([warmClefEntry(env,cache,credential), inControlPlane(env, ready, warmAdmission(cache,credential,quotes,prices))]))
   }, FetchHttpClient.layer).pipe(Effect.catchCause(() => logWarning("entry admission warm will retry on demand"))))
 }
 
@@ -178,8 +176,9 @@ function cachePorts(env: ProfileBindings, ready: Prepared, keepAlive: (work: Pro
   if (cache === undefined || !bindingsAgree(env, ready)) return undefined
   const prices = pricesOf(env)
   const warm: Warm = (service, requested, credential) => keepAlive(inControlPlane(env, ready, warmTickets(cache, credential, service, requested, prices)))
+  const warmSpeech: WarmSpeech = (quotes, credential) => keepAlive(inControlPlane(env, ready, warmAdmission(cache,credential,quotes,prices)))
   const reconcile: Reconcile = (key) => keepAlive(inControlPlane(env, ready, reconcileTicket(cache, key)))
-  return { cache, prices, warm, reconcile, keepAlive, speech: cachedSpeechRoutes(cache, warm, reconcile, keepAlive) }
+  return { cache, prices, warm, reconcile, keepAlive, speech: cachedSpeechRoutes(cache, warmSpeech, reconcile, keepAlive) }
 }
 
 function clientAddress(request: HttpServerRequest.HttpServerRequest): Option.Option<string> {

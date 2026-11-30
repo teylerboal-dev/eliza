@@ -32,7 +32,7 @@ export interface RelaySession {
   readonly admitWindow: (sessionId: string, window: number) => WindowAdmission!Failure!CloudContext
   readonly dispatchWindow: (sessionId: string, window: number) => void!Failure!CloudContext
   readonly settleWindow: (sessionId: string, window: number, usage: WindowUsage) => void!Failure!CloudContext
-  readonly retire: (sessionId: string) => void!Failure!CloudContext
+  readonly retire: (sessionId: string, lastDispatchedWindow: number) => void!Failure!CloudContext
   readonly ended: (sessionId: string) => SessionEnd!!CloudContext
 }
 
@@ -404,22 +404,27 @@ effect function renew(ports: RelayPorts, sessionId: string, window: Window): Arr
 }
 
 effect function watchWindow(shell: Shell, ports: RelayPorts, sessionId: string, arrivals: Arrivals, window: Window) {
+  const deadline = effect {
+    try untilAt(window.expiresAt)
+    try Queue.offer(arrivals, { kind: "deadline", window: window.number })
+    return "expired" as const
+  }
   try untilAt(window.expiresAt - windowBudget.renewLeadMs)
   if (shell.relay.extend && shell.relay.phase === "RelayLive") {
     const renewal = try Deferred.make<void>()
     shell.renewal = renewal
-    const outcome = try ensuring(effect {
-      const arrival = renew(ports, sessionId, window) catch effect (failure) => {
-        try annotateLogs(logError("a speech window could not be renewed"), { sessionId, window: window.number + 1, failure: failure._tag })
-        return providerFailed
-      }
+    const result = Effect.catch(renew(ports, sessionId, window), effect (failure) => {
+      try annotateLogs(logError("a speech window could not be renewed"), { sessionId, window: window.number + 1, failure: failure._tag })
+      return undefined
+    })
+    const arrival = try ensuring(Effect.raceFirst(result, deadline), Deferred.succeed(renewal, undefined))
+    if (arrival === "expired") return
+    if (arrival !== undefined) {
       if (arrival.kind === "renewed") shell.windows.push(arrival.window)
-      return arrival
-    }, Deferred.succeed(renewal, undefined))
-    try Queue.offer(arrivals, outcome)
+      try Queue.offer(arrivals, arrival)
+    }
   }
-  try untilAt(window.expiresAt)
-  try Queue.offer(arrivals, { kind: "deadline", window: window.number })
+  try deadline
 }
 
 effect function settleEnded(shell: Shell, ports: RelayPorts, sessionId: string, window: Window) {
@@ -559,7 +564,8 @@ effect function settleAll(shell: Shell, ports: RelayPorts, sessionId: string) {
   const stt = shell.stt
   const drained = shell.graceful && stt !== undefined && try stt.link.drain()
   const ttsFinal = shell.graceful && !shell.ttsUncertain && shell.relay.utterances.every((utterance) => utterance.stage === "UtteranceDone" || !shell.spoken.has(utterance.id))
-  ports.session.retire(sessionId) catch effect (failure) => {
+  const dispatched = shell.windows.reduce((last, window) => window.dispatched ? Math.max(last, window.number) : last, 0)
+  ports.session.retire(sessionId, dispatched) catch effect (failure) => {
     try annotateLogs(logError("a speech session could not be retired"), { sessionId, failure: failure._tag })
   }
   const renewal = shell.renewal
@@ -638,7 +644,7 @@ effect function relay(ports: RelayPorts, context: RouteContext): HttpServerRespo
   if (sessionId === "" || (context.request.headers.upgrade ?? "").toLowerCase() !== "websocket") throw refused("InvalidRequest")
   try ports.session.openSocket(sessionId)
   const socket = context.request.upgrade catch effect () => {
-    ports.session.retire(sessionId) catch () => undefined
+    ports.session.retire(sessionId, 0) catch () => undefined
     throw refused("InvalidRequest")
   }
   try scoped(serve(ports, sessionId, socket))
