@@ -9,7 +9,7 @@ import {
   type DigestNotRunStatus, type DigestSourceState, type DigestSpec, type DigestTemplate, type HostedLiveSelection, type HostedNativeSelection,
 } from "../contract/digest.vibe"
 import { workflowUuid, zoneOffsetMinutes } from "../contract/phone.vibe"
-import { isValidIsoInstant } from "../client/timestamps.vibe"
+import { isValidIsoInstant } from "../contract/timestamps.vibe"
 import { WorkflowResponseInvalid, type WorkflowHttpError, type WorkflowRequest } from "../client/workflow-client.vibe"
 
 export interface DigestSource {
