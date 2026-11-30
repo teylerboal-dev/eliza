@@ -11,7 +11,7 @@ import { addCredits, stepFunds } from "../src/billing/funds.vibe"
 import { drainProviderEvents, queuedState, webhookPath } from "../src/billing/provider-events.vibe"
 import { createStripeFake, fakeSecretKey } from "./support/fakes/stripe.ts"
 import { refusalBody } from "../src/http/refusal.vibe"
-import { claimSpeechDay, issueFundingLease, markDispatched, reserve, settle } from "../src/shared/metering.vibe"
+import { claimSpeechDay, dispatchWhileStanding, issueFundingLease, markDispatched, reserve, settle } from "../src/shared/metering.vibe"
 import { migrate, observeIdentity, Store, StoreFailure, storeLayer, type StoreLocation, type Tx } from "../src/store/store.vibe"
 import { migrateDeployment } from "../src/operator/admin.vibe"
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
@@ -1737,7 +1737,9 @@ describe("WP6 Speech batch (spec/cloud/services/speech.md)", () => {
     const heardSameId = try cloud.call("/api/v1/voice/stt", { form: try Effect.try(() => recordingForm({})), headers: chosenId })
     const heardAgainSameId = try cloud.call("/api/v1/voice/stt", { form: try Effect.try(() => recordingForm({})), headers: chosenId })
 
-    const usage = try sql(cloud, "SELECT service, quote, charged, outcome FROM usage_records WHERE organization_id = $1 ORDER BY settled_at, hold_key", [caller.organizationId])
+    const usage = try sql(cloud, "SELECT service, quote, charged, outcome FROM usage_records WHERE organization_id = $1 AND sponsored_cost IS NULL ORDER BY settled_at, hold_key", [caller.organizationId])
+    const repeats = (owner: typeof caller) => sql(cloud, `SELECT charged::int AS charged, sponsored_cost::int AS cost, outcome
+      FROM usage_records WHERE organization_id = $1 AND sponsored_cost IS NOT NULL ORDER BY outcome, settled_at`, [owner.organizationId])
     try check(() => assert.deepStrictEqual(
       {
         plain: [plain.status, plain.headers["content-type"], plain.headers["x-eliza-tts-provider"], plain.headers["x-eliza-tts-speed"], String(plain.body).length > 0],
@@ -1803,6 +1805,40 @@ describe("WP6 Speech batch (spec/cloud/services/speech.md)", () => {
         ]
       }
     ))
+    try sync(() => speech.script({ kind: "refuse", status: 503 }))
+    const lostRepeat = try keyed("utterance-1", "Table at seven")
+    const paidRepeats = try repeats(caller)
+    const complimentary = try signedCaller(cloud, "sponsored-batch-speech")
+    try sql(cloud, "INSERT INTO cloud_sign_in_identities (provider, provider_subject, account_id) VALUES ('google', $1, $2)", ["sponsored-batch-speech", complimentary.userId])
+    const approval = try printed(operator(cloud, ["grants", "complimentary-compute", "--user", complimentary.userId]))
+    try check(() => assert.ok(Exit.isSuccess(approval.exit), approval.err.join("\n")))
+    const sponsoredRequest = () => cloud.call("/api/v1/voice/tts", { json: { text: "Table at seven" },
+      headers: { ...complimentary.headers, "idempotency-key": "sponsored-utterance" } })
+    const sponsoredFirst = try sponsoredRequest()
+    const sponsoredAgain = try sponsoredRequest()
+    const complimentaryRows = try repeats(complimentary)
+    const now = try Clock.currentTimeMillis
+    try cloud.inside(issueFundingLease({ id: "speech-repeat-fence", organizationId: caller.organizationId, cacheScope: "speech-repeat-fixture", expiresAt: now + 60_000 }))
+    const beforeFence = speech.synthesized.length
+    const fencedRepeat = try keyed("utterance-1", "Table at seven")
+    try check(() => assert.deepStrictEqual(
+      [lostRepeat.status, paidRepeats, sponsoredFirst.status, sponsoredAgain.status, sponsoredAgain.body === sponsoredFirst.body,
+        complimentaryRows, fencedRepeat.status, speech.synthesized.length - beforeFence],
+      [503, [{ charged: 0, cost: 504, outcome: "known" }, { charged: 0, cost: 504, outcome: "unknown" }], 200, 200, true,
+        [{ charged: 0, cost: 504, outcome: "known" }, { charged: 0, cost: 504, outcome: "known" }], 503, 0]))
+    const undispatched = try cloud.inside(reserve(complimentary,
+      { service: "MeteredSpeech", caller: complimentary.organizationId, requestId: "held-before-revocation", part: { tag: "WholeRequest" } }, 504))
+    if (undispatched.replayed) throw refused("IdempotencyConflict")
+    const grantId = approval.out.at(-1)?.split(" ").at(-1) ?? ""
+    const revoked = try printed(operator(cloud, ["grants", "revoke", "--grant-id", grantId, "--reason", "verify dispatch standing"]))
+    const blocked = try cloud.inside(Effect.flip(dispatchWhileStanding(complimentary.headers.authorization, complimentary, undispatched)))
+    const afterStandingLost = try sql(cloud, "SELECT phase FROM holds WHERE key = $1", [undispatched.key])
+    const beforeRevokedCalls = speech.synthesized.length
+    const unfundedFresh = try cloud.call("/api/v1/voice/tts", { json: { text: "Another request" }, headers: complimentary.headers })
+    const retainedReplay = try sponsoredRequest()
+    try check(() => assert.deepStrictEqual([revoked.out.at(-1), blocked instanceof Refused ? blocked.refusal.code : blocked._tag,
+      afterStandingLost, unfundedFresh.status, retainedReplay.status, speech.synthesized.length - beforeRevokedCalls],
+      ["1 grants revoked", "BillingStateConflict", [{ phase: "released" }], 402, 200, 1]))
   }), 60_000)
 })
 effect function relayCloud(options?: Parameters<typeof speechFake>[0]) {

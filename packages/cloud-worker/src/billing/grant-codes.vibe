@@ -31,11 +31,10 @@ export type GrantSelection =
   | { readonly kind: "grants"; readonly grantIds: ReadonlyArray<string> }
   | { readonly kind: "codes"; readonly codes: ReadonlyArray<string> }
 
-interface SelectedGrant {
+type SelectedGrant = {
   readonly grantId: string
   readonly organizationId: string
-  readonly codeKey: string
-}
+} & ({ readonly kind: "code"; readonly codeKey: string } | { readonly kind: "accountCompute" })
 
 error InvalidGrantCodeRequest { problem: string }
 error GrantRevocationMoved {}
@@ -154,13 +153,16 @@ export effect function disableGrantCodes(tx: Tx, selection: CodeSelection) {
 }
 
 effect function selectedGrants(tx: Tx, grantIds: ReadonlyArray<string>) {
-  const found = try tx.query("SELECT id, organization_id, code_key FROM grants WHERE id = ANY($1::text[]) AND NOT revoked AND complimentary_compute_user IS NULL", [grantIds])
+  const found = try tx.query("SELECT id, organization_id, code_key, complimentary_compute_user FROM grants WHERE id = ANY($1::text[]) AND NOT revoked", [grantIds])
   const grants: SelectedGrant[] = []
   for (const row of found) {
     const grantId = toText(row.id), organizationId = toText(row.organization_id), codeKey = toText(row.code_key)
-    if (grantId === undefined || organizationId === undefined || codeKey === undefined)
-      throw new InvalidGrantCodeRequest({ problem: "the grant has no issued code binding" })
-    grants.push({ grantId, organizationId, codeKey })
+    if (grantId === undefined || organizationId === undefined) throw new InvalidGrantCodeRequest({ problem: "the grant has no owner binding" })
+    if (toText(row.complimentary_compute_user) !== undefined) grants.push({ kind: "accountCompute", grantId, organizationId })
+    else {
+      if (codeKey === undefined) throw new InvalidGrantCodeRequest({ problem: "the grant has no issued code binding" })
+      grants.push({ kind: "code", grantId, organizationId, codeKey })
+    }
   }
   return grants
 }
@@ -183,7 +185,8 @@ export effect function revokeGrants(tx: Tx, selection: GrantSelection, reason: s
   const note = reason.trim()
   if (note === "") throw new InvalidGrantCodeRequest({ problem: "a revocation reason is required" })
   const selected = selection.kind === "grants" ? try selectedGrants(tx, selection.grantIds) : undefined
-  const keys = selection.kind === "codes" ? try selectedKeys(tx, selection) : [...new Set(selected?.map((grant) => grant.codeKey) ?? [])].sort()
+  const coded = selected?.filter((grant) => grant.kind === "code")
+  const keys = selection.kind === "codes" ? try selectedKeys(tx, selection) : [...new Set(coded?.map((grant) => grant.codeKey) ?? [])].sort()
   const owners = new Set(selected?.map((grant) => grant.organizationId) ?? [])
   if (selected === undefined) {
     for (const key of keys) {
@@ -193,11 +196,12 @@ export effect function revokeGrants(tx: Tx, selection: GrantSelection, reason: s
   }
   for (const owner of [...owners].sort()) try tx.query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE", [owner])
   const now = try Clock.currentTimeMillis
-  let revoked = selection.kind === "grants" ? try revokeAccountCompute(tx, selection.grantIds, now) : 0
+  const directIds = selected?.filter((grant) => grant.kind === "accountCompute").map((grant) => grant.grantId) ?? []
+  let revoked = directIds.length === 0 ? 0 : try revokeAccountCompute(tx, directIds, now)
   for (const key of keys) {
     const loaded = try loadRow(tx, codes, key)
     const live = loaded.state.grants.filter(Codes.isInForce)
-    const targets = selected?.filter((grant) => grant.codeKey === key)
+    const targets = coded?.filter((grant) => grant.codeKey === key)
     const grants = targets === undefined ? live : live.filter((grant) => targets.some((wanted) => wanted.grantId === grant.grantId && wanted.organizationId === grant.organizationId))
     if (targets !== undefined && targets.some((wanted) => !loaded.state.grants.some((grant) =>
       wanted.grantId === grant.grantId && wanted.organizationId === grant.organizationId)))

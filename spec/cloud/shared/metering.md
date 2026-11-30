@@ -336,10 +336,13 @@ after database admission uses a fresh durable cache that imports from the
 reconciled ledger.
 
 The shell commits `markDispatched` before the first provider byte; a crash
-before that commit leaves a hold that was never dispatched. Standalone services check
-standing (credential live, account active, lane unchanged) just before
-marking dispatch and release the hold when standing is lost. Cache-backed
-services use the standing and lane in the grant observed for this request.
+before that commit leaves a hold that was never dispatched. Standalone chat
+and batch speech recheck the credential and account, then check the funding
+lane and mark dispatch under the same organization lock used to revoke its
+grant. They release the hold when standing is lost. A realtime window locks
+the organization when admitting the window and captures both directions'
+funding then. Cache-backed services use the standing and lane in the grant
+observed for this request.
 
 ```quint
 pure def canMarkDispatched(h: Hold, now: Millis): bool = h.phase == Reserved and now >= h.since
