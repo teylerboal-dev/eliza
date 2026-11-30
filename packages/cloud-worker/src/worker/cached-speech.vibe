@@ -7,7 +7,8 @@ import { speechSocketRoutes, type RelaySession, type SessionEnd, type WindowAdmi
 import { quoteOf, settlementFor, socketUrl, speechRates, timedCachedBootstrap } from "../services/speech-session.vibe"
 import { newId, secretText, tokenDigest } from "../shared/sealing.vibe"
 import { cachedSpeechStep, observeCachedSpeech, type CachedSpeechOperation } from "./cached-speech-store.vibe"
-import { warming, type Warm, type Reconcile } from "./paid-request.vibe"
+import { warming, type Reconcile } from "./paid-request.vibe"
+import type { TicketQuote } from "./ticket-accounting.vibe"
 import type { AdmissionCache } from "./redis-admission.vibe"
 
 const path = "/api/v1/voice/speech"
@@ -28,17 +29,16 @@ function warmCredential(reply: readonly string[], current: InferenceCredential |
   return (kind === "device" || kind === "session") && digest !== undefined && /^[a-f0-9]{64}$/.test(digest) ? { kind, digest } satisfies InferenceCredential : undefined
 }
 
-export function cachedSpeechRoutes(cache: AdmissionCache, warm: Warm, reconcile: Reconcile, keepAlive: (work: Promise<unknown>) => void): ReadonlyArray<Route> {
+export type WarmSpeech = (quotes: readonly TicketQuote[], credential: InferenceCredential) => void
+
+export function cachedSpeechRoutes(cache: AdmissionCache, warm: WarmSpeech, reconcile: Reconcile, keepAlive: (work: Promise<unknown>) => void): ReadonlyArray<Route> {
   effect function step(input: CachedSpeechOperation, credential?: InferenceCredential) {
     const rates = try speechRates()
     const stt = quoteOf("Transcribe", rates)
     const tts = quoteOf("Synthesize", rates)
     const result = try cachedSpeechStep(cache, input, { stt, tts })
     const refresh = warmCredential(result, credential)
-    if (refresh) {
-      warm("stt", stt, refresh)
-      warm("tts", tts, refresh)
-    }
+    if (refresh) warm([{ service: "stt", quote: stt }, { service: "tts", quote: tts }], refresh)
     return result
   }
   effect function checked(input: CachedSpeechOperation, credential?: InferenceCredential) {
@@ -101,13 +101,11 @@ export function cachedSpeechRoutes(cache: AdmissionCache, warm: Warm, reconcile:
         ttsReceipt: JSON.stringify(settlementFor("Synthesize", usage.dispatched, usage, rates)) })
       for (const key of keys.slice(1)) reconcile(key)
     }),
-    retire: (id) => effect {
-      const grant = firstWindow.get(id)
+    retire: (id, lastDispatchedWindow) => effect {
       firstWindow.delete(id)
-      const admitted = grant !== undefined && (try Deferred.isDone(grant))
       try background(effect {
-        const keys = try checked({ op: "retire", id, releaseFirst: !admitted })
-        if (keys[0] === "settled") for (const key of keys.slice(1)) reconcile(key)
+        const keys = try checked({ op: "retire", id, lastDispatchedWindow })
+        for (const key of keys.slice(1)) reconcile(key)
       })
     },
     ended: (id) => effect {
@@ -122,10 +120,7 @@ export function cachedSpeechRoutes(cache: AdmissionCache, warm: Warm, reconcile:
         const refresh = warmCredential(state, undefined)
         if (refresh) {
           const rates = speechRates() catch () => undefined
-          if (rates) {
-            warm("stt", quoteOf("Transcribe", rates), refresh)
-            warm("tts", quoteOf("Synthesize", rates), refresh)
-          }
+          if (rates) warm([{ service: "stt", quote: quoteOf("Transcribe", rates) }, { service: "tts", quote: quoteOf("Synthesize", rates) }], refresh)
         }
       }
     }

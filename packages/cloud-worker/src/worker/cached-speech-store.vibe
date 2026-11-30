@@ -10,7 +10,7 @@ export type CachedSpeechOperation = { readonly id: string } & (
   | ({ readonly op: "consent" | "revoke" } & HttpCredential)
   | ({ readonly op: "mint"; readonly nonce: string; readonly proof: string } & HttpCredential)
   | { readonly op: "open" }
-  | { readonly op: "retire"; readonly releaseFirst: boolean }
+  | { readonly op: "retire"; readonly lastDispatchedWindow: number }
   | { readonly op: "window"; readonly window: number }
   | { readonly op: "settle"; readonly window: number; readonly sttReceipt: string; readonly ttsReceipt: string }
 )
@@ -63,19 +63,25 @@ ${admissionRate}
 if q.op == 'retire' then
   if redis.call('EXISTS',session) == 0 then return {'ok'} end
   redis.call('HSET',session,'ended',1)
-  if q.releaseFirst and read('opened') and not read('1:settled') then
-    local stt,tts = read('1:stt'),read('1:tts')
-    local day = read('1:day')
-    if day and tonumber(redis.call('GET',day) or 0) >= ${windowLength} then redis.call('DECRBY',day,${windowLength}) end
-    redis.call('HDEL',ns..'ticket:'..stt,'speechDay','speechMillis')
-    for _,key in ipairs({stt,tts}) do
-      local ticket = ns..'ticket:'..key
-      if redis.call('EXISTS',ticket) == 1 then redis.call('HSETNX',ticket,'settlement','{"kind":"release"}') end
+  local released = {'settled'}
+  for number=q.lastDispatchedWindow+1,tonumber(read('preparedWindows') or 0) do
+    local prefix = tostring(number)..':'
+    if not read(prefix..'settled') then
+      local stt,tts = read(prefix..'stt'),read(prefix..'tts')
+      if number == 1 then
+        local day = read(prefix..'day')
+        if day and tonumber(redis.call('GET',day) or 0) >= ${windowLength} then redis.call('DECRBY',day,${windowLength}) end
+        redis.call('HDEL',ns..'ticket:'..stt,'speechDay','speechMillis')
+      end
+      for _,key in ipairs({stt,tts}) do
+        local ticket = ns..'ticket:'..key
+        if redis.call('EXISTS',ticket) == 1 then redis.call('HSETNX',ticket,'settlement','{"kind":"release"}') end
+        table.insert(released,key)
+      end
+      redis.call('HSET',session,prefix..'settled',1)
     end
-    redis.call('HSET',session,'1:settled',1)
-    return {'settled',stt,tts}
   end
-  return {'ok'}
+  return released
 end
 if q.op == 'settle' then
   local prefix = tostring(q.window)..':'
@@ -115,6 +121,16 @@ if http then
 end
 if q.op == 'revoke' then
   if read('user') ~= user or read('org') ~= org then return {'absent'} end
+  if not read('opened') and not read('ended') then
+    for _,service in ipairs({'stt','tts'}) do
+      local id = read('1:'..service)
+      local offer = id and read('offer:'..id)
+      local ticket = id and ns..'ticket:'..id
+      if offer and not redis.call('HGET',ticket,'request') and tonumber(redis.call('HGET',ticket,'until') or 0) > now then
+        redis.call('ZADD',ns..'tickets:'..org..':'..user..':'..service,offer,id)
+      end
+    end
+  end
   redis.call('HSET',session,'ended',1)
   return {'ok'}
 end
@@ -172,6 +188,7 @@ if q.op == 'mint' then
   local deadline = math.min(now+${sessionLifetime},expires)
   redis.call('HSET',session,'user',user,'org',org,'credential',digest,'kind',kind,'token',q.proof,'deadline',deadline,'expires',expires,'preparedWindows',0,'1:stt',stt[1],'1:tts',tts[1])
   for _,ticket in ipairs({stt,tts}) do
+    redis.call('HSET',session,'offer:'..ticket[1],redis.call('ZSCORE',ticket[2],ticket[1]))
     redis.call('ZREM',ticket[2],ticket[1])
     redis.call('HSET',ticket[3],'until',math.max(deadline,tonumber(redis.call('HGET',ticket[3],'until'))))
   end

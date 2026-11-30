@@ -11,7 +11,9 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 
-export async function serveAdmissionCache(before?: (command: readonly (string | number)[]) => void | Promise<void>) {
+type CacheHook = (command: readonly (string | number)[]) => void | Promise<void>;
+
+export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook) {
   const dir = await mkdtemp(path.join(tmpdir(), "eliza-paid-"));
   const socket = path.join(dir, "redis.sock");
   const key = path.join(dir, "key.pem");
@@ -45,11 +47,15 @@ export async function serveAdmissionCache(before?: (command: readonly (string | 
       if (request.method !== "POST" || request.headers.authorization !== `Bearer ${token}`) { response.writeHead(401).end(); return; }
       try {
         const chunks: Buffer[] = [];
-        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        for await (const chunk of request) {
+          if (!(chunk instanceof Uint8Array)) throw new Error("invalid command bytes");
+          chunks.push(Buffer.from(chunk));
+        }
         const args: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!Array.isArray(args) || !args.every((arg): arg is string | number => typeof arg === "string" || typeof arg === "number")) throw new Error("invalid command");
         await before?.(args);
         const result = await command(...args);
+        await after?.(args);
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result }));
       } catch {
         response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "invalid command" }));
