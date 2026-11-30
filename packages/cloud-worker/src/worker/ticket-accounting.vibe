@@ -15,6 +15,7 @@ import { admissionCommands, type AdmissionCache } from "./redis-admission.vibe"
 
 export type CachedService = "chat" | "tts" | "stt"
 const projectionLifetime = 30_000
+const batchProjectionLifetime = 300_000
 const fundingLifetime = 90_000
 const readyTickets = 3
 const receipt = Schema.Union([
@@ -25,10 +26,6 @@ const receipt = Schema.Union([
 
 function poolOf(caller: Signed): string {
   return `${caller.organizationId}:${caller.userId}`
-}
-
-function projectionEnd(caller: Signed, checkedAt: number): number {
-  return Math.min(checkedAt + projectionLifetime, caller.kind === "deviceKey" ? caller.expiresAt : caller.accessExpiresAt)
 }
 
 export effect function activateAdmission(cache: AdmissionCache) {
@@ -82,15 +79,22 @@ export effect function warmAdmission(cache: AdmissionCache, credential: Inferenc
   const store = try Store
   const published = try store.transaction(readPriceRows)
   const priceVersion = tokenDigest(JSON.stringify(prices))
-  if (prices.some((price) => !published.some((row) => row.modelId === price.modelId && row.inputPer1K === price.inputPer1K && row.outputPer1K === price.outputPer1K && row.cachedInputPer1K === price.cachedInputPer1K))) throw refused("ModelUnavailable")
-  const { policy, availableMicros, validUntil } = try store.transaction(effect (tx) => {
+  if (prices.some((price) => !published.some((row) => row.modelId === price.modelId && row.inputPer1K === price.inputPer1K && row.outputPer1K === price.outputPer1K && row.cachedInputPer1K === price.cachedInputPer1K))) {
+    try admissionCommands.credential(cache, digest, { principal: caller, checkedAt: at, validUntil: at + 5000, availableMicros: 0, standardRpm: 0, chatRpm: 0, priceVersion: "" })
+    throw refused("ModelUnavailable")
+  }
+  const { policy, availableMicros, validUntil, batchValidUntil } = try store.transaction(effect (tx) => {
     const policy = try readPolicy(tx, caller.organizationId, at)
     const period = try readLatestPeriod(tx, caller.organizationId, at)
     const planEnd = policy.ends.tag === "PlanEndsAt" ? policy.ends.endsAtMs : Infinity
     const allowance = at < planEnd && claimsAllowance(policy, period, at) ? period.available : 0
     const credits = creditAvailable(try readFunds(tx, caller.organizationId, false))
-    const validUntil = Math.min(projectionEnd(caller, at), planEnd > at ? planEnd : Infinity, allowance > 0 ? period.endsAt : Infinity)
-    return { policy, availableMicros: credits + allowance, validUntil }
+    const credentialEnd = caller.kind === "deviceKey" ? caller.expiresAt : caller.accessExpiresAt
+    const hardEnd = Math.min(credentialEnd, planEnd > at ? planEnd : Infinity, allowance > 0 ? period.endsAt : Infinity)
+    const validUntil = Math.min(at + projectionLifetime, hardEnd)
+    const availableMicros = credits + allowance
+    const batchValidUntil = availableMicros > 0 ? Math.min(at + batchProjectionLifetime, hardEnd) : validUntil
+    return { policy, availableMicros, validUntil, batchValidUntil }
   })
   if (quotes.some((q) => q.service !== "chat")) {
     const day = Math.floor(at / 86_400_000)
@@ -98,7 +102,7 @@ export effect function warmAdmission(cache: AdmissionCache, credential: Inferenc
     try admissionCommands.day(cache, caller.userId, day, usage === undefined ? 0 : toInt(usage.used_ms))
   }
   try activateAdmission(cache)
-  try admissionCommands.credential(cache, digest, { principal: caller, priceVersion, checkedAt: at, validUntil, availableMicros,
+  try admissionCommands.credential(cache, digest, { principal: caller, priceVersion, checkedAt: at, validUntil, batchValidUntil, availableMicros,
     chatRpm: planRpm(policy.planKey, "CompletionsRequests"), standardRpm: planRpm(policy.planKey, "StandardRequests") })
   const pool = poolOf(caller)
   const needs = try Effect.forEach(quotes, effect (requested) => {

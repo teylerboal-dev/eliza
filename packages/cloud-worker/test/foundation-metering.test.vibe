@@ -13,6 +13,15 @@ import { createStripeFake, type SignedEvent } from "./support/fakes/stripe.ts"
 import { manualClock, shiftedClock } from "./support/clock.ts"
 import { check, organization, sql, testCloud, type TestCloud } from "./support/cloud.vibe"
 
+import { inferenceCredential } from "../src/http/request-auth.vibe"
+import { tokenDigest } from "../src/shared/sealing.vibe"
+import { cachedSpeechStep } from "../src/worker/cached-speech-store.vibe"
+import { paidCache } from "../src/worker/paid-request.vibe"
+import { admissionCommands } from "../src/worker/redis-admission.vibe"
+import { warmAdmission } from "../src/worker/ticket-accounting.vibe"
+import { serveAdmissionCache } from "./support/admission-cache.ts"
+import { webRequest } from "./support/password-backup.ts"
+
 const minute = 60_000
 const month = 30 * 24 * 60 * minute
 
@@ -68,6 +77,68 @@ effect function retainLegacyInference(cloud: TestCloud, owner: HoldOwner, reques
 }
 
 describe("WP0 Foundation: metering and funds", () => {
+  it.live("Resume funded inference after reading and honor later revocation (spec/cloud/shared/metering.md, \"A cached credential can use a prepaid service ticket only before both expire\")", () => scoped(effect {
+    const commands: string[] = []
+    const gateway = try acquireRelease(tryPromise(() => serveAdmissionCache((args) => { commands.push(String(args[0])) })), (running) => promise(() => running.close()))
+    const cache = { origin: gateway.origin, token: gateway.token, namespace: "{admission:reading-pause}:" }
+    const cloud = try testCloud()
+    const caller = try signedCaller(cloud, "reading-pause")
+    const credential = inferenceCredential(caller.headers.authorization)
+    if (credential === undefined) return try Effect.die("missing test credential")
+    const key = cache.namespace + "credential:" + credential.digest
+    const priceVersion = tokenDigest(JSON.stringify([]))
+    const inspect = (service: string, quote = 100) => cloud.inside(admissionCommands.inspect(cache, credential.digest, "reader", service, "resume", quote, priceVersion, caller.userId))
+    const snapshot = Schema.fromJsonString(Schema.Struct({
+      checkedAt: Schema.Int, validUntil: Schema.Int, batchValidUntil: Schema.Int, principal: Schema.Unknown,
+      availableMicros: Schema.Int, chatRpm: Schema.Int, standardRpm: Schema.Int, priceVersion: Schema.String
+    }))
+    const read = effect () => { return try Schema.decodeUnknownEffect(snapshot)(try promise(() => gateway.command("GET", key))) }
+    try cloud.inside(addCredits({ organizationId: caller.organizationId, amount: 1000000, requestKey: "reading-credit" }))
+    const warm = () => cloud.inside(warmAdmission(cache, credential, [], []))
+    try warm()
+    const verified = try read()
+    try check(() => assert.deepEqual([verified.validUntil-verified.checkedAt,verified.batchValidUntil-verified.checkedAt],[30000,300000]))
+    const age = (elapsed: number, legacy = false) => promise(() => gateway.command("SET", key, JSON.stringify({
+      ...verified, checkedAt: verified.checkedAt - elapsed, validUntil: verified.validUntil - elapsed, batchValidUntil: legacy ? undefined : verified.batchValidUntil - elapsed
+    }), "PX", 300000))
+    try age(45000)
+    const deferred: Array<() => Promise<unknown>> = []
+    const refresh: Array<Promise<unknown>> = []
+    const request = try Effect.try(() => webRequest("https://example.com/api/v1/chat/completions", { headers: caller.headers }))
+    const admission = paidCache(request, cache, [],
+      () => { refresh.push(runPromise(warm())) }, () => {}, (work) => { deferred.push(work) })
+    commands.length = 0
+    for (const service of ["chat", "stt", "tts"] as const) try cloud.inside(admission.inspect(service, "resume", 100))
+    try check(() => assert.deepEqual([commands, deferred.length, refresh.length], [["EVAL_RO","EVAL_RO","EVAL_RO"],3,0]))
+    const tooLarge = try inspect("chat", verified.availableMicros + 1)
+    const relay = try cloud.inside(cachedSpeechStep(cache, { ...credential, op:"consent", id:"reading", source:"relay" }, {stt:1,tts:1}))
+    try check(() => assert.deepEqual([tooLarge[0], relay[0]], ["miss","warm"]))
+    try promise(() => Promise.all(deferred.map((work) => work())))
+    try promise(() => Promise.all(refresh))
+    const refreshed = try read()
+    try check(() => assert.isAbove(refreshed.checkedAt,verified.checkedAt))
+    try age(45000, true)
+    const oldFormat = try inspect("chat")
+    try age(300001)
+    const expired = try inspect("chat")
+    try age(45000)
+    try Effect.ignore(cloud.inside(warmAdmission(cache, credential, [], [{ modelId:"changed-tariff", inputPer1K:1, cachedInputPer1K:1, outputPer1K:1 }])))
+    const changedTariff = try inspect("chat")
+    try warm()
+    try sql(cloud, "UPDATE accounts SET status='deleting' WHERE key=$1", [caller.userId])
+    try Effect.ignore(warm())
+    const revoked = try inspect("chat")
+    const ttl = Number(try promise(() => gateway.command("PTTL",key)))
+    try promise(() => gateway.command("DEL", key))
+    const superseded = try cloud.inside(admissionCommands.credential(cache, credential.digest, verified))
+    const afterDenial = try inspect("chat")
+    try check(() => {
+      assert.deepEqual([oldFormat[0],expired[0],changedTariff[0],revoked[0],superseded,afterDenial[0]], ["miss","miss","miss","denied",0,"miss"])
+      assert.isAtLeast(ttl,1)
+      assert.isAtMost(ttl,5000)
+    })
+  }), 120000)
+
   it.live("Spend the plan's allowance before credits, from the plan the policy funds (spec/cloud/shared/metering.md, \"Story: Never overdraw an account\"; spec/cloud/billing/plans.md, \"Story: Apply the plan that funds a call\")", () => scoped(effect {
     const cloud = try testCloud()
     for (const id of ["org-active", "org-granted", "org-broken", "org-lapsed"]) try organization(cloud, id)

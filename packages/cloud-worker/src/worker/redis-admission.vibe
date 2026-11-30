@@ -55,8 +55,15 @@ local now = at[1]*1000+math.floor(at[2]/1000)
 local entry = redis.call('GET',ns..'credential:'..ARGV[1])
 if not entry then return {'miss'} end
 local snapshot = cjson.decode(entry)
-if now >= snapshot.validUntil then return {'miss'} end
 local principal = snapshot.principal
+local stale = now >= snapshot.validUntil
+if stale then
+  local batchUntil = tonumber(snapshot.batchValidUntil)
+  if not batchUntil or now >= batchUntil or now >= snapshot.checkedAt + 300000 or type(principal) ~= 'table' then return {'miss'} end
+  local expires = tonumber(principal.expiresAt or principal.accessExpiresAt)
+  local available = tonumber(snapshot.availableMicros) or 0
+  if not expires or now >= expires or not (available > 0 and tonumber(ARGV[5]) <= available) then return {'miss'} end
+end
 if type(principal) ~= 'table' then return {'denied'} end
 if ARGV[7] ~= '' and principal.userId ~= ARGV[7] then return {'account'} end
 if redis.call('EXISTS',ns..'ledger') == 0 or snapshot.priceVersion ~= ARGV[6] then return {'miss'} end
@@ -163,8 +170,15 @@ return 1
 
 const publishCredential = `
 local key = KEYS[1]..'credential:'..ARGV[1]
+local checked = tonumber(ARGV[2])
 local last = redis.call('GET', key)
-if last and cjson.decode(last).checkedAt > tonumber(ARGV[2]) then return 0 end
+if last and cjson.decode(last).checkedAt > checked then return 0 end
+local fence = KEYS[1]..'credential-invalidated:'..ARGV[1]
+local prior = tonumber(redis.call('GET',fence) or -1)
+local next = cjson.decode(ARGV[3])
+local positive = type(next.principal) == 'table' and next.priceVersion ~= '' and ((tonumber(next.availableMicros) or 0) > 0)
+if prior > checked or (prior == checked and positive) then return 0 end
+if not positive then redis.call('SET',fence,checked,'PX',300000) end
 redis.call('SET', key, ARGV[3], 'PXAT', ARGV[4])
 return 1
 `
@@ -259,8 +273,8 @@ export const admissionCommands = {
     cacheCommand(cache, ["EVAL", record, 1, cache.namespace, digest, source, service, request, org, user, kind, attempt, quote,end], Schema.String),
   ceiling: (cache: AdmissionCache, pool: string, service: string, quote: number) =>
     cacheCommand(cache, ["EVAL", publishCeiling, 1, cache.namespace, pool,service,quote], Schema.Int),
-  credential: (cache: AdmissionCache, digest: string, snapshot: { readonly checkedAt: number; readonly validUntil: number; readonly availableMicros: number; readonly principal: unknown; readonly chatRpm: number; readonly standardRpm: number; readonly priceVersion: string }) =>
-    cacheCommand(cache, ["EVAL", publishCredential, 1, cache.namespace, digest, snapshot.checkedAt, JSON.stringify(snapshot), snapshot.validUntil], Schema.Int),
+  credential: (cache: AdmissionCache, digest: string, snapshot: { readonly checkedAt: number; readonly validUntil: number; readonly batchValidUntil?: number; readonly availableMicros: number; readonly principal: unknown; readonly chatRpm: number; readonly standardRpm: number; readonly priceVersion: string }) =>
+    cacheCommand(cache, ["EVAL", publishCredential, 1, cache.namespace, digest, snapshot.checkedAt, JSON.stringify(snapshot), snapshot.batchValidUntil ?? snapshot.validUntil], Schema.Int),
   day: (cache: AdmissionCache, user: string, day: number, used: number) =>
     cacheCommand(cache, ["EVAL", seedDay, 1, cache.namespace, user, day, used, (day+1)*86_400_000], Schema.Int),
   available: (cache: AdmissionCache, pool: string, service: string, quote: number) =>

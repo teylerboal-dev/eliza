@@ -90,8 +90,15 @@ covered by its available credits and policy-eligible allowance during a
 ticket refill. A known shortfall refuses an uncovered quote. Provider
 dispatch and response bytes require no database or cache writes. A
 mismatched expected public account ID refuses the chat. Unknown and expired
-credentials cannot spend. The account projection expires within 30 seconds
-and by the applicable credential, plan or allowance deadline.
+credentials cannot spend.
+
+Realtime speech uses an account check for up to 30 seconds. After a reading
+pause, batch services may use a positively verified account for up to five
+minutes from its last check when its spendable funds cover this quote. The
+credential, plan and contributing allowance deadlines cap this period. Each
+call schedules revalidation. A confirmed revocation or mismatched tariff
+supersedes that positive check immediately. Older projections without the
+longer deadline keep their original 30-second limit.
 
 The Worker schedules the account refresh and usage accounting through its
 execution lifetime after the response headers are ready. Concurrent requests
@@ -106,6 +113,10 @@ pure def ticketCovers(now: Millis, verifiedUntil: Millis, ticketUntil: Millis, a
   0 <= now and now < verifiedUntil and now < ticketUntil and 0 <= quote and quote <= available
 pure def lawAnExpiredProjectionCannotSpend(now: Millis, verifiedUntil: Millis, ticketUntil: Millis, available: Micros, quote: Micros): bool =
   now >= verifiedUntil implies not(ticketCovers(now, verifiedUntil, ticketUntil, available, quote))
+pure def coveredBatchUntil(checkedAt: Millis, hardEnd: Millis): Millis =
+  minOf(checkedAt + 5 * millisPerMinute, hardEnd)
+pure def lawBatchCoverageHonorsTheAccountDeadline(checkedAt: Millis, hardEnd: Millis): bool =
+  coveredBatchUntil(checkedAt, hardEnd) <= hardEnd and coveredBatchUntil(checkedAt, hardEnd) <= checkedAt + 5 * millisPerMinute
 pure def cachedUsageCharge(uniqueFundedReceipt: bool, measured: Micros, quote: Micros): Micros =
   if (uniqueFundedReceipt and measured >= 0 and quote >= 0) minOf(measured, quote) else 0
 pure def cachedBatchAdmits(now: Millis, verifiedUntil: Millis, ticketUntil: Millis, ticketAvailable: Micros, spendable: Micros, knownShortfall: bool, quote: Micros): bool =
