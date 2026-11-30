@@ -1,0 +1,46 @@
+name: Qualify the normal Maps transit timestamp boundary
+on:
+  push:
+    branches: [codex/qualify-maps-transit-timestamp-compatibility]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  transit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=a09e4a3d5b3fb89cc2765beacf7fc4967415cc47
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-maps-transit-timestamps.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-maps#build'
+      - run: pnpm --filter @elizaos/plugin-maps-client typecheck
+      - run: pnpm --filter @elizaos/plugin-maps typecheck
+      - run: pnpm --filter @elizaos/plugin-maps-client test
+      - run: pnpm --filter @elizaos/plugin-maps test
+      - name: Compare the same transit journey on both earlier revisions
+        run: |
+          for prior in 5ddd1f12fa4cb9b5bde28cbc700ca1758547f05d 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-maps-client/src/client/contracts.vibe
+            pnpm --filter @elizaos/plugin-maps-client build
+            if pnpm --filter @elizaos/plugin-maps exec vitest run test/transit-timestamps.test.vibe >"/tmp/maps-$prior.log" 2>&1; then
+              cat "/tmp/maps-$prior.log"
+              exit 1
+            fi
+            grep -F 'AssertionError' "/tmp/maps-$prior.log"
+          done
