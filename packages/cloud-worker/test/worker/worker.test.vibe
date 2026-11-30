@@ -128,7 +128,7 @@ module cachedJourney {
   import { cachedCloudWorker, cloudWorker, graceCloudWorker, type CloudBindings } from "../../src/worker.vibe"
   import { storeLayer } from "../../src/store/store.vibe"
   import { serveInferenceCache } from "../support/database.ts"
-  import { startFakeServer } from "../support/fakes.ts"
+  import { startFakeServer, type FakeAnswer } from "../support/fakes.ts"
   import { speechFake, spokenTranscript, synthesizedAudio } from "../support/fake-speech.ts"
   import { llmFake, replyText } from "../support/llm-fake.ts"
   import { openBackupDatabase } from "../support/password-backup.ts"
@@ -151,7 +151,20 @@ module cachedJourney {
       let beforeCommand: ((name: string) => void | Promise<void>) | undefined
       const cache = await serveInferenceCache((name) => beforeCommand?.(name))
       resources.defer(() => cache.close())
-      const network = await startFakeServer()
+      let nextReply: ((reply: FakeAnswer) => FakeAnswer) | undefined
+      const network = await startFakeServer((reply) => nextReply?.(reply) ?? reply)
+      const holdProvider = (chunks?: ReadonlyArray<string | Uint8Array>) => {
+        const tail = Promise.withResolvers<void>()
+        const closed = Promise.withResolvers<boolean>()
+        nextReply = (reply) => {
+          nextReply = undefined
+          return { ...reply, chunks: chunks ?? reply.chunks ?? [], afterFirstChunk: tail.promise, onClose: (finished) => {
+            reply.onClose?.(finished)
+            closed.resolve(finished)
+          } }
+        }
+        return { release: tail.resolve, closed: closed.promise }
+      }
       resources.defer(() => network.close())
       const database = await openBackupDatabase()
       resources.defer(() => database.close())
@@ -225,11 +238,13 @@ module cachedJourney {
         method: "POST", headers: { ...bearer, "content-type": "application/json" }, body: JSON.stringify(body)
       })
       const prompt = { model:"test-chat", messages:[{role:"user",content:"Hi"}] }
+      const chatTail = holdProvider()
       await warm("chat/completions", json({ ...prompt, stream:true }), async (response) => {
         const reader = response.body?.getReader()
         assert.ok(reader)
         const first = await reader.read()
         assert.ok(!first.done && first.value.length > 0)
+        chatTail.release()
         const decoder = new TextDecoder()
         let delivered = decoder.decode(first.value, { stream: true })
         for (;;) {
@@ -247,11 +262,52 @@ module cachedJourney {
         assert.match(await response.text(), /already_dispatched/)
       }, false, 409)
       const synthesis = { ...json({ text: "Read this aloud" }), headers: keyed.headers }
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await warm("voice/tts", synthesis, async (response) => {
-          assert.deepEqual(new Uint8Array(await response.arrayBuffer()), synthesizedAudio)
-        })
-      }
+      const rawTail = holdProvider([synthesizedAudio.subarray(0, 2), synthesizedAudio.subarray(2)])
+      await warm("voice/tts", synthesis, async (response) => {
+        const reader = response.body?.getReader()
+        assert.ok(reader)
+        assert.deepEqual((await reader.read()).value, synthesizedAudio.subarray(0, 2))
+        rawTail.release()
+        assert.deepEqual((await reader.read()).value, synthesizedAudio.subarray(2))
+        assert.equal((await reader.read()).done, true)
+      })
+      await warm("voice/tts", synthesis, async (response) => {
+        assert.deepEqual(new Uint8Array(await response.arrayBuffer()), synthesizedAudio)
+      })
+      const frame = JSON.stringify({ audio_base64: "AQI=", alignment: null }) + "\n"
+      const timed = () => json({ text: "Read timestamps", withTimestamps: true })
+      const complete = holdProvider([frame, frame])
+      await warm("voice/tts", timed(), async (response) => {
+        const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+        assert.ok(reader)
+        assert.match((await reader.read()).value ?? "", /"sequence":0/)
+        complete.release()
+        let rest = ""
+        for (;;) {
+          const part = await reader.read()
+          if (part.done) break
+          rest += part.value
+        }
+        assert.match(rest, /"sequence":1.*\n\{"type":"done"\}\n$/)
+      })
+      const broken = holdProvider([frame + "bad JSON\n", frame])
+      await warm("voice/tts", timed(), async (response) => {
+        const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader()
+        assert.ok(reader)
+        assert.match((await reader.read()).value ?? "", /"sequence":0/)
+        assert.equal((await reader.read()).done, true)
+        assert.equal(await broken.closed, false)
+        broken.release()
+      })
+      const cancelled = holdProvider([synthesizedAudio, synthesizedAudio])
+      await warm("voice/tts", json({ text: "Cancel this reply" }), async (response) => {
+        const reader = response.body?.getReader()
+        assert.ok(reader)
+        assert.deepEqual((await reader.read()).value, synthesizedAudio)
+        await reader.cancel()
+        assert.equal(await cancelled.closed, false)
+        cancelled.release()
+      })
       await warm("voice/stt", { method:"POST", headers:bearer, body:recordingForm({}) }, async (response) => {
         assert.match(await response.text(), new RegExp(spokenTranscript))
       })
@@ -264,8 +320,8 @@ module cachedJourney {
       })
       assert.deepEqual(clefModels, ["@cf/cloudflare/clef-flash"])
       await worker.scheduled({ scheduledTime: Date.now() }, env)
-      const rows = await database.db.query("SELECT service, COUNT(*)::integer AS calls FROM usage_records GROUP BY service ORDER BY service")
-      assert.deepEqual(rows.rows, [{service:"inference", calls:2},{service:"speech", calls:2}])
+      const rows = await database.db.query("SELECT service, outcome, COUNT(*)::integer AS calls FROM usage_records GROUP BY service, outcome ORDER BY service, outcome")
+      assert.deepEqual(rows.rows, [{service:"inference", outcome:"known", calls:2},{service:"speech", outcome:"known", calls:3},{service:"speech", outcome:"unknown", calls:2}])
     } finally {
       await drain()
       await resources.disposeAsync()
