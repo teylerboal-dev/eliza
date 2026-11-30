@@ -29,11 +29,11 @@ export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook)
     lines.on("line", (line) => { if (line.includes("ready to accept connections") || line.includes("Ready to accept connections")) resolve(); });
     redis.once("exit", () => { lines.close(); reject(new Error("Redis stopped before accepting the test connection")); });
   });
-  const redis = async (options: string[], args: readonly (string | number)[]): Promise<unknown> => {
+  const runCommand = async (options: string[], args: readonly (string | number)[]): Promise<unknown> => {
     const { stdout } = await execute("redis-cli", ["-s", socket, "--json", ...options, ...args.map(String)]);
     return JSON.parse(stdout) as unknown;
   };
-  const command = (...args: (string | number)[]) => redis([], args);
+  const command = (...args: (string | number)[]) => runCommand([], args);
   const worker = ["--user", "worker", "--pass", token, "--no-auth-warning"];
   const stop = async () => {
     if (redis.exitCode === null && redis.signalCode === null) redis.kill();
@@ -59,7 +59,7 @@ export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook)
         const args: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!Array.isArray(args) || !args.every((arg): arg is string | number => typeof arg === "string" || typeof arg === "number")) throw new Error("invalid command");
         await before?.(args);
-        const result = await redis(worker, args);
+        const result = await runCommand(worker, args);
         await after?.(args);
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result }));
       } catch {
