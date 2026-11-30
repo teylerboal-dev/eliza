@@ -1,0 +1,47 @@
+name: Qualify Notes color and revision handling
+on:
+  push:
+    branches: [codex/qualify-notes-color]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=acc28b4fa1ffbc46c47b9980bb3a3be3c79175d7
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-notes-color.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-notes#build'
+      - run: pnpm --filter @elizaos/plugin-notes typecheck
+      - run: pnpm --filter @elizaos/plugin-notes test
+      - name: Reproduce the Notes regression in the same journey
+        run: |
+          test "$(git rev-parse HEAD~2)" = "6c7bd66eb9b9b1671ba74018a3e752c635c98a55"
+          git restore --source HEAD~2 -- packages/plugin-notes/src/collection.vibe
+          output="$RUNNER_TEMP/notes-baseline.log"
+          if pnpm --filter @elizaos/plugin-notes test -t 'Apply color updates alongside textEdit and authoredEdit' > "$output" 2>&1; then
+            cat "$output"
+            exit 1
+          fi
+          cat "$output"
+          grep -F 'Apply color updates alongside textEdit and authoredEdit' "$output"
+          grep -E 'Tests +1 failed' "$output"
+          git restore --source HEAD -- packages/plugin-notes/src/collection.vibe
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
