@@ -1,0 +1,33 @@
+name: Qualify Core task metadata deadlines
+on:
+  push:
+    branches: [codex/qualify-core-task-metadata-deadlines]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SOURCE: c5fd117f8352a31f720c78cc1a8f01d4ccafb0e9
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-core-task-metadata-deadlines.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-task-metadata-deadlines
+          verification: 'false'
+      - name: Verify persisted task deadlines through the Core scheduler
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/core
