@@ -1,0 +1,44 @@
+name: Qualify workflow and digest timestamps
+on:
+  push:
+    branches: [codex/qualify-workflow-timestamp-compatibility]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  workflow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=4cd8c3158b53d63149b0dd0ca65ba9eb4fa77fce
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-workflow-timestamps.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-workflow-client#build'
+      - run: pnpm --filter @elizaos/plugin-workflow-client typecheck
+      - run: pnpm --filter @elizaos/plugin-workflow-client test
+      - name: Confirm the same journeys on both prior revisions
+        run: |
+          for prior in 7e146b3659af37986c780aee9bcb315ac44ab8d7 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-workflow-client/src/client/workflow-client.vibe packages/plugin-workflow-client/src/digests/inbox.vibe
+            if pnpm --filter @elizaos/plugin-workflow-client exec vitest run test/timestamps.test.vibe >"/tmp/workflow-$prior.log" 2>&1; then
+              cat "/tmp/workflow-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/workflow-$prior.log"
+            grep -F 'AssertionError' "/tmp/workflow-$prior.log"
+          done
