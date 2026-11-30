@@ -1,0 +1,49 @@
+name: Qualify recurring Calendar edits
+on:
+  push:
+    branches: [codex/qualify-calendar-recurring-edits]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=4eec0a00ab874abbd3a519d1d56c5423398d5969
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-calendar-recurring-edits.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar test
+      - name: Reproduce the resident-route regression
+        run: |
+          test "$(git rev-parse HEAD~2)" = "6c7bd66eb9b9b1671ba74018a3e752c635c98a55"
+          git restore --source HEAD~2 -- packages/plugin-calendar-client/src/series/document.vibe
+          pnpm --filter @elizaos/plugin-calendar-client build
+          output="$RUNNER_TEMP/calendar-baseline.log"
+          if pnpm --filter @elizaos/plugin-calendar exec vitest run test/plugin.test.vibe -t "from the owner's client" > "$output" 2>&1; then
+            cat "$output"
+            exit 1
+          fi
+          cat "$output"
+          grep -E 'Tests +1 failed' "$output"
+          grep -F 'CALENDAR_SERIES_TIME_INVALID' "$output"
+          git restore --source HEAD -- packages/plugin-calendar-client/src/series/document.vibe
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
