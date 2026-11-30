@@ -1,0 +1,51 @@
+name: Qualify live speech input at the credential cutoff
+on:
+  push:
+    branches: [codex/qualify-live-speech-cutoff-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  ALCHEMY_FAST_DISTILLED: "1"
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=da661af1548d7bae50ff9325bff51e1746e7a8f2
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-live-speech-cutoff.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-deploy
+          verification: "false"
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - run: pnpm --filter @elizaos/cloud-worker typecheck
+      - run: pnpm --filter @elizaos/cloud-worker test
+      - run: pnpm --filter @elizaos/cloud-worker test:deploy
+      - name: Exercise the same open-link test before the input guard
+        run: |
+          test "$(git rev-parse HEAD~2)" = "41f4e473f9cb1762ac6afb651e3261d0aa44fe1c"
+          git restore --source HEAD~2 -- packages/cloud-worker/src/services/speech-relay.vibe packages/cloud-worker/src/services/speech-session.vibe
+          pnpm --filter @elizaos/cloud-worker build
+          output="$RUNNER_TEMP/live-speech-before.log"
+          if pnpm --filter @elizaos/cloud-worker test:deploy > "$output" 2>&1; then
+            cat "$output"
+            exit 1
+          fi
+          cat "$output"
+          grep -F 'starts cached realtime speech only before its authorization deadline' "$output"
+          grep -F 'to have a length of' "$output"
+          git restore --source HEAD -- packages/cloud-worker/src/services/speech-relay.vibe packages/cloud-worker/src/services/speech-session.vibe
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
