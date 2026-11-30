@@ -1,0 +1,44 @@
+name: Qualify provider cooldown date handling
+on:
+  push:
+    branches: [codex/qualify-provider-reset-cooldown]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  cooldown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=87e6779b2f521dab36323a98d6f1eca385e5891a
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-provider-reset-cooldown.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-openai#build'
+      - run: pnpm --filter @elizaos/core typecheck
+      - run: pnpm --filter @elizaos/plugin-openai typecheck
+      - run: pnpm --filter @elizaos/core exec vitest run test/model-retry.test.vibe
+      - run: pnpm --filter @elizaos/plugin-openai test
+      - name: Reproduce the previous spurious cooldown
+        run: |
+          git checkout 3f2b2c4c442c2c5f5e4903ae36a407a12c0a26f7 -- packages/core/src/utils/model-retry.vibe
+          pnpm --filter @elizaos/core build
+          if pnpm --filter @elizaos/plugin-openai exec vitest run test/openai.test.vibe -t 'A provider refusal holds requests only for valid reset advice' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          grep -F 'AssertionError' /tmp/eliza-prior.log
