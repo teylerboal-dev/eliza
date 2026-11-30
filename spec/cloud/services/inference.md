@@ -83,9 +83,12 @@ pure def hasImage(b: ChatBody): bool = b.parts.includes(ImagePart)
 pure def bodyAccepted(b: ChatBody): bool = b.fields.subseteq(acceptedFields) and b.messageCount >= 1 and not(b.parts.includes(SourcelessImagePart))
 pure def bodyRefusal(b: ChatBody): Refusal = if (b.fields.subseteq(acceptedFields)) refuse(InvalidRequest) else refuseFor(InvalidRequest, UnsupportedField)
 pure def inferenceHoldKey(organization: str, requestId: str): HoldKey = { service: MeteredInference, caller: organization, requestId: requestId, part: WholeRequest }
-pure def arrivalLane(a: Arrival): M::FundingLane = match a.policy {
-  | PolicyOf(x) => E::accountServiceLane(x.policy, MeteredInference, a.complimentaryCompute)
-  | PolicyUnavailable => M::Refused
+pure def arrivalLane(a: Arrival): M::FundingLane = {
+  val policy = a.policy
+  match policy {
+    | PolicyOf(x) => E::accountServiceLane(x.policy, MeteredInference, a.complimentaryCompute)
+    | PolicyUnavailable => M::Refused
+  }
 }
 pure def holdStage(a: Arrival, model: Mo::Model, counts: Mo::TokenCounts, outputCap: int, funding: Funding): CompletionAdmission = {
   val lane = arrivalLane(a)
