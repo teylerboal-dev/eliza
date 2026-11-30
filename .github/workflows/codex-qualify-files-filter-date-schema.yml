@@ -1,0 +1,43 @@
+name: Qualify Files date bounds during proposal admission
+on:
+  push:
+    branches: [codex/qualify-files-filter-date-schema]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=0790108b24e450037a543a74b8a2e77d80861b78
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-files-filter-date-schema.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/agent#build'
+      - run: pnpm --filter @elizaos/agent typecheck
+      - run: pnpm --filter @elizaos/agent test
+      - name: Confirm the same real proposal admission fails with develop
+        run: |
+          git checkout 6c7bd66eb9b9b1671ba74018a3e752c635c98a55 -- packages/agent/src/device-actions/operation-schemas/device.schema.vibe
+          if pnpm --filter @elizaos/agent exec vitest run test/device-operation-schemas-device.test.vibe -t 'Files filter bounds reject' >/tmp/eliza-prior.log 2>&1; then
+            cat /tmp/eliza-prior.log
+            exit 1
+          fi
+          cat /tmp/eliza-prior.log
+          grep -F 'AssertionError' /tmp/eliza-prior.log
+          grep -F '2026-02-30' /tmp/eliza-prior.log
