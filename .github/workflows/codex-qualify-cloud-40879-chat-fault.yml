@@ -1,0 +1,34 @@
+name: Verify signed chat streaming errors and durable settlement
+on:
+  push:
+    branches: [codex/qualify-cloud-40879-chat-fault]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  ALCHEMY_FAST_DISTILLED: "1"
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=994d406cb0c3ba2be1e6b489c42973202f814bd5
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-cloud-40879-chat-fault.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-deploy
+          verification: "false"
+      - run: pnpm all '@elizaos/cloud-worker#build'
+      - run: pnpm --filter @elizaos/cloud-worker typecheck
+      - run: pnpm --filter @elizaos/cloud-worker test
+      - run: pnpm --filter @elizaos/cloud-worker test:deploy
