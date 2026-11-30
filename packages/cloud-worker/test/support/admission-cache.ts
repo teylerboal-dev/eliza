@@ -29,10 +29,12 @@ export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook)
     lines.on("line", (line) => { if (line.includes("ready to accept connections") || line.includes("Ready to accept connections")) resolve(); });
     redis.once("exit", () => { lines.close(); reject(new Error("Redis stopped before accepting the test connection")); });
   });
-  const command = async (...args: (string | number)[]): Promise<unknown> => {
-    const { stdout } = await execute("redis-cli", ["-s", socket, "--json", ...args.map(String)]);
+  const redis = async (options: string[], args: readonly (string | number)[]): Promise<unknown> => {
+    const { stdout } = await execute("redis-cli", ["-s", socket, "--json", ...options, ...args.map(String)]);
     return JSON.parse(stdout) as unknown;
   };
+  const command = (...args: (string | number)[]) => redis([], args);
+  const worker = ["--user", "worker", "--pass", token, "--no-auth-warning"];
   const stop = async () => {
     if (redis.exitCode === null && redis.signalCode === null) redis.kill();
     await stopped;
@@ -40,6 +42,9 @@ export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook)
   };
   try {
     await ready;
+    await command("ACL", "SETUSER", "worker", "on", ">" + token, "~{admission:*", "-@all",
+      "+ping", "+eval", "+eval_ro", "+hincrby", "+decrby", "+hdel", "+exists", "+get", "+hget", "+hmget", "+hset", "+hsetnx",
+      "+hexists", "+incr", "+pexpire", "+set", "+time", "+zadd", "+zrangebyscore", "+zrem", "+zcount", "+del", "+incrby", "+pexpireat");
     await writeFile(config, "[req]\ndistinguished_name=dn\nx509_extensions=extensions\nprompt=no\n[dn]\nCN=127.0.0.1\n[extensions]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:TRUE\nkeyUsage=digitalSignature,keyEncipherment,keyCertSign\n");
     await execute("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", key, "-out", cert, "-config", config]);
     const certificate = await readFile(cert, "utf8");
@@ -54,7 +59,7 @@ export async function serveAdmissionCache(before?: CacheHook, after?: CacheHook)
         const args: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         if (!Array.isArray(args) || !args.every((arg): arg is string | number => typeof arg === "string" || typeof arg === "number")) throw new Error("invalid command");
         await before?.(args);
-        const result = await command(...args);
+        const result = await redis(worker, args);
         await after?.(args);
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result }));
       } catch {
