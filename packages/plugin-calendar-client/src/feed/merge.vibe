@@ -2,6 +2,7 @@
 import { calendarChallengerWins, calendarMergeGroup, calendarMergeOutput, canonicalMappingPairs, type CalendarRank, type CompleteCalendarLink,
   type PortableCalendarOccurrence, type RankedCalendarRow } from "../../gen/calendar__aggregateMerge.effect.vibe"
 import { managedAggregateState } from "../../gen/calendar__managedFeed.effect.vibe"
+import { hasImpossibleWrittenCalendarDay } from "../availability/calendar-day.vibe"
 import type { LinkedCalendarEventRecord, LinkedCalendarOperation, LinkedCalendarState } from "../linked-sync/linked.vibe"
 import type { CalendarEvent, CalendarFeed, CalendarFeedState, CalendarProvider, CalendarSummary } from "../model.vibe"
 
@@ -43,15 +44,22 @@ function firstText(metadata: Readonly<Record<string, unknown>>, keys: readonly s
   return ""
 }
 
-function instantText(value: string): string | undefined {
+const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/
+
+function parseValidatedStamp(value: string): number | undefined {
   const stamp = Date.parse(value)
-  return Number.isFinite(stamp) ? new Date(stamp).toISOString() : undefined
+  return Number.isFinite(stamp) && !hasImpossibleWrittenCalendarDay(value) ? stamp : undefined
+}
+
+function instantText(value: string): string | undefined {
+  const stamp = parseValidatedStamp(value)
+  return stamp !== undefined ? new Date(stamp).toISOString() : undefined
 }
 
 export function civilDateOf(value: string, zone: string | null): string | undefined {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
-  const stamp = Date.parse(value)
-  if (!Number.isFinite(stamp)) return undefined
+  const stamp = parseValidatedStamp(value)
+  if (stamp === undefined) return undefined
+  if (dateOnlyPattern.test(value)) return value
   if (zone === null || zone === "") return new Date(stamp).toISOString().slice(0, 10)
   try {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(stamp))
