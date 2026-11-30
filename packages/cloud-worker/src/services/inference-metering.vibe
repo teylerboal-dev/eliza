@@ -90,7 +90,7 @@ if daily[1] ~= window.dayOwnerId or daily[2] ~= 'open' or tonumber(daily[5]) <= 
 local used = tonumber(daily[3])
 if not used or used < 0 then return 'daily-unavailable' end
 local total = used + window.duration
-if total > window.limit then return 'allowance-short' end
+if window.complimentaryCompute ~= true and total > window.limit then return 'allowance-short' end
 local receipts = {cjson.decode(ARGV[2]), cjson.decode(ARGV[3])}
 local result = allocate(KEYS[6], ARGV[4], receipts)
 if result ~= 'fresh' then return result end
@@ -102,7 +102,8 @@ redis.call('HSET', KEYS[2], 'used', total)
 redis.call('HSET', KEYS[1], 'expires', window.expiresAt, 'window', window.number)
 redis.call('PEXPIREAT', KEYS[1], window.retainUntil)
 redis.call('HSET', KEYS[3], ARGV[6], cjson.encode({id=daily[1], userId=receipts[1].owner.userId, day=window.day,
-  activationNonce=daily[4], sequence=sequence, sessionId=receipts[1].key.requestId, window=window.number, admittedAt=window.now}))
+  activationNonce=daily[4], sequence=sequence, sessionId=receipts[1].key.requestId, window=window.number, admittedAt=window.now,
+  complimentaryCompute=window.complimentaryCompute}))
 redis.call('ZADD', KEYS[4], window.now, ARGV[6])
 return 'fresh'`
 
@@ -533,7 +534,7 @@ export effect function reserveCachedSpeechWindow({ cache, grant }: CachedInferen
   const stt = try prepareReceipt(grant, transcribe.key, transcribe.quote, terms.now, { retain: true })
   const tts = try prepareReceipt(grant, synthesize.key, synthesize.quote, terms.now, { retain: true })
   const result = try command(cache, ["EVAL", openSpeechWindow, 9, socket, daily.key, daily.pending, daily.due, queueKey(cache),
-    fundingKey(cache, grant.caller.organizationId), receiptKey(cache, stt.key), receiptKey(cache, tts.key), inferenceDrainKey(cache), JSON.stringify(terms),
+    fundingKey(cache, grant.caller.organizationId), receiptKey(cache, stt.key), receiptKey(cache, tts.key), inferenceDrainKey(cache), JSON.stringify({ ...terms, complimentaryCompute: grant.complimentaryCompute }),
     stt.encoded, tts.encoded, grant.fundingLeaseId ?? "", terms.now + reservedTimeout, stt.key, tts.key])
   if (result === "fresh") return { kind: "reserved", holds: { transcribe: stt.key, synthesize: tts.key } }
   if (result === "allowance-short") return { kind: "short", shortfall: "AllowanceShort" }

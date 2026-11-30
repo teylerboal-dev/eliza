@@ -363,7 +363,9 @@ The device reads the billing snapshot (`GET /api/v1/billing/limits`) as this
 view. The account is usable for inference when it is Active and its
 inference lane (`./shared/metering`) funds a 1 µUSD quote. The optional
 `sponsoredInference: true` field denotes the sponsored lane. A free
-plan with credits is billed per request, and a paid plan from a
+plan with credits is billed per request. A direct lifetime compute
+grant also appears as `complimentaryCompute` and leaves the plan source
+unchanged. A paid plan from a
 subscription or a grant shows its key, with a warning while payment is
 late; a free plan with no credits needs a plan. An unread or unreadable
 snapshot admits nothing yet.

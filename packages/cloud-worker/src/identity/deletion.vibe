@@ -119,6 +119,7 @@ effect function erasePersonalData(tx: Tx, userId: string, organizationId: string
     ["DELETE FROM speech_windows WHERE user_id = $1", [userId]],
     ["DELETE FROM speech_sessions WHERE user_id = $1", [userId]],
     ["DELETE FROM speech_consents WHERE user_id = $1", [userId]],
+    ["DELETE FROM grants WHERE complimentary_compute_user = $1", [userId]],
     ["DELETE FROM cloud_speech_sessions WHERE account_id = $1", [userId]],
     ["DELETE FROM cloud_speech_consents WHERE account_id = $1", [userId]],
     ["DELETE FROM code_challenges WHERE user_id = $1 OR destination_digest = ANY($2::text[])", [userId, digests]],

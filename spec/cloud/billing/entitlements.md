@@ -141,15 +141,28 @@ Sponsorship takes precedence over the regular lane for inference. A
 past-due or unpaid subscription keeps its plan's request limits and
 spends only credits for calls without sponsorship. `meteredAllowance`
 is what metering receives as `allowanceAvailable`.
+An active user-bound compute grant changes the payer for that user's
+inference and speech when their request is admitted. It leaves the
+organization's plan, financial allowance and Maps funding in place. Its
+organization plan rate and realtime day exemptions come from the direct
+account approval described in `billing/plans`.
 
 ```quint
 pure def fundsAllowance(p: Policy): bool = isPaid(p.planKey) and (p.source == FromGrant or (p.source == FromSubscription and Sub::isEntitled(p.subscription)))
 pure def laneOf(p: Policy): M::FundingLane = if (fundsAllowance(p)) M::AllowanceThenCredits else M::CreditsOnly
 pure def inferenceLaneOf(p: Policy): M::FundingLane = if (p.sponsoredInference) M::SponsoredInference else laneOf(p)
+pure def accountServiceLane(p: Policy, service: MeteredService, complimentary: bool): M::FundingLane =
+  if (service == MeteredInference) (if (complimentary) M::SponsoredInference else inferenceLaneOf(p))
+  else if (service == MeteredSpeech and complimentary) M::SponsoredSpeech
+  else laneOf(p)
 pure def serviceFundingLane(a: PolicyAnswer, service: MeteredService): M::FundingLane = match a {
-  | PolicyOf(x) => if (service == MeteredInference) inferenceLaneOf(x.policy) else laneOf(x.policy)
+  | PolicyOf(x) => accountServiceLane(x.policy, service, false)
   | PolicyUnavailable => M::Refused
 }
+pure def lawAComputeGrantDoesNotChangeMapsFunding(p: Policy, complimentary: bool): bool =
+  accountServiceLane(p, MeteredMaps, complimentary) == laneOf(p)
+pure def lawAComputeGrantSponsorsInferenceAndSpeech(p: Policy): bool =
+  accountServiceLane(p, MeteredInference, true) == M::SponsoredInference and accountServiceLane(p, MeteredSpeech, true) == M::SponsoredSpeech
 pure def fundingLane(a: PolicyAnswer): M::FundingLane = serviceFundingLane(a, MeteredInference)
 pure def meteredAllowance(lane: M::FundingLane, period: A::Period, now: Millis): Micros = if (lane == M::AllowanceThenCredits) A::spendableAt(period, now) else 0
 pure def isUnreadable(read: PolicyRead): bool = match read { | PolicyUnreadable => true | _ => false }
@@ -277,6 +290,9 @@ allowance period and `funding {inference, speech, maps}`. The funding
 fields show the regular lane. The optional `sponsoredInference: true`
 field marks that the inference lane is sponsored. The allowance shows the
 latest period of the organization and how much the regular lane can spend.
+A direct lifetime compute grant appears separately as
+`complimentaryCompute {priceMicros: 0, effectiveUntil: null}` for the
+authenticated account that owns it.
 
 ```quint
 type AllowanceView = NoAllowanceView | AllowanceShown({ phase: A::PeriodPhase, granted: Micros, available: Micros, startsAt: Millis, resetsAt: Millis })

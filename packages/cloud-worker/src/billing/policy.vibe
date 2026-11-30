@@ -1,5 +1,5 @@
 // spec/cloud/billing/entitlements.md, "Story: Read my plan without substituting another account or source"; spec/cloud/billing/subscriptions.md, "Story: Keep my plan as the provider says it is"
-import { effectivePolicy, serviceFundingLane, type HeldGrant, type PlanSource as SpecPlanSource, type Policy, type PolicyRead } from "../../gen/cloud__billing__entitlements.effect.vibe"
+import { accountServiceLane, effectivePolicy, serviceFundingLane, type HeldGrant, type PlanSource as SpecPlanSource, type Policy, type PolicyRead } from "../../gen/cloud__billing__entitlements.effect.vibe"
 import { initial as unopenedPeriod, type Period } from "../../gen/cloud__billing__allowance.effect.vibe"
 import type { FundingLane } from "../../gen/cloud__shared__metering.effect.vibe"
 import type { MeteredService } from "../../gen/cloud__shared__types.ts"
@@ -25,7 +25,7 @@ effect function heldGrants(tx: Tx, organizationId: string): (HeldGrant[] | undef
   const rows = try tx.query(
     `SELECT g.id, g.idempotency_key, g.plan_key, g.effective_from, g.effective_until, c.sponsored_inference
      FROM grants g LEFT JOIN grant_codes c ON c.key = g.code_key
-     WHERE g.organization_id = $1 AND NOT g.revoked
+     WHERE g.organization_id = $1 AND NOT g.revoked AND g.complimentary_compute_user IS NULL
      ORDER BY g.effective_until IS NULL DESC, g.effective_until DESC, g.id`,
     [organizationId]
   )
@@ -62,8 +62,20 @@ export effect function readPolicy(tx: Tx, organizationId: string, now: number): 
   return answer.policy
 }
 
-export effect function laneFor(tx: Tx, organizationId: string, serviceKind: MeteredService, now: number): FundingLane!StoreFailure {
-  return serviceFundingLane(effectivePolicy(try readPolicyRead(tx, organizationId), now), serviceKind)
+export effect function hasAccountCompute(tx: Tx, caller: { readonly userId: string; readonly organizationId: string }, now: number): boolean!StoreFailure {
+  const [active] = try tx.query(
+    `SELECT 1 FROM grants g JOIN accounts a ON a.key = g.complimentary_compute_user AND a.organization_id = g.organization_id
+     WHERE g.organization_id = $1 AND a.key = $2 AND a.status = 'active' AND NOT g.revoked AND g.effective_from <= $3`,
+    [caller.organizationId, caller.userId, now])
+  return active !== undefined
+}
+
+export effect function laneFor(tx: Tx, organizationId: string, serviceKind: MeteredService, now: number, userId?: string): FundingLane!StoreFailure {
+  const choice = effectivePolicy(try readPolicyRead(tx, organizationId), now)
+  if (choice.tag === "PolicyOf" && serviceKind !== "MeteredMaps" && userId !== undefined) {
+    return accountServiceLane(choice.policy, serviceKind, try hasAccountCompute(tx, { organizationId, userId }, now))
+  }
+  return serviceFundingLane(choice, serviceKind)
 }
 
 export effect function readLatestPeriod(tx: Tx, organizationId: string, now: number): { readonly key: string | undefined; readonly period: Period }!(StoreFailure | RowCorrupt) {

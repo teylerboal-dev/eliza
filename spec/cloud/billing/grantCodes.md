@@ -180,6 +180,32 @@ pure def lawAnAssignedOfferNeedsItsVerifiedGmail(verifiedGmail: bool, exactAssig
   recipientFits(AssignedGmail, verifiedGmail, exactAssignment) iff (verifiedGmail and exactAssignment)
 ```
 
+### A direct compute grant belongs to one active verified account for life
+
+The operator assigns by the account's immutable user ID. The grant applies
+only while the user remains in the stored organization. It sponsors model
+inference and speech without changing the organization's plan, paid
+allowance or Maps funding. It exempts the account from organization plan
+rate counters for chat and speech and from the realtime speech day cap. Device and ingress limits
+still apply, and every admitted provider call has a durable receipt. The
+grant requires no redemption code.
+An existing subscription or grant retains its own terms.
+
+Issuance locks the account and verifies its sign-in identity. A repeat
+returns the same grant. After revocation by grant ID, the next admission
+refresh drops the sponsorship. Cached credentials keep their configured
+decision lifetime. The deployment pays existing admitted receipts and a
+repeated assignment cannot reactivate the revoked grant. Account erasure
+removes the assignment. A future account with the same email has its own
+user ID.
+
+```quint
+pure def directComputeOwner(organizationId: str, userId: str, active: bool, verifiedIdentity: bool): bool =
+  organizationId != "" and userId != "" and active and verifiedIdentity
+pure def lawAComputeAssignmentNeedsVerifiedStanding(organizationId: str, userId: str, active: bool, verifiedIdentity: bool): bool =
+  directComputeOwner(organizationId, userId, active, verifiedIdentity) implies (active and verifiedIdentity)
+```
+
 ### A grant starts when it is redeemed and ends after the code's term, or never for a lifetime code
 
 ```quint

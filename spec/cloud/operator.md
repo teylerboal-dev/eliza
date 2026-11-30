@@ -4,6 +4,7 @@ The operator runs a deployment through the `elizaos-cloud` command line only;
 there is no HTTP admin route. The commands are `migrate`, `client
 register|update|apply|disable`, `grants mint|assign|disable|revoke`, `prices set|check`,
 `credits add --organization <id> --amount <µUSD> --request <id>` and
+`grants complimentary-compute --user <id>` and
 `account delete|devices|revoke-devices --user <id>`; `serve` belongs to
 `deployment`. The organization or user named resolves to its one account
 before the command is decided. Sources are develop
@@ -22,7 +23,7 @@ count or by the operator's own identifiers.
 > their account or sign out a lost device from one command line, so that I
 > never need to open a database row, a token or a provider secret to do it.
 
-### Only credits add and the three account commands require an existing account
+### Credits, direct compute grants and account commands require an existing account
 
 Each command goes through the spec that owns its record. `client register`
 registers a client or replaces its registration
@@ -40,9 +41,9 @@ import types.* from "./shared/types"
 import deployment.* from "./deployment"
 import accounts as A from "./identity/accounts"
 type OperatorCommand =
-  Migrate | RegisterClient | DisableClient | MintGrantCodes | AssignGrant | DisableGrantCodes | RevokeGrants
+  Migrate | RegisterClient | DisableClient | MintGrantCodes | AssignGrant | AssignAccountCompute | DisableGrantCodes | RevokeGrants
   | SetPrices | CheckPrices | AddCredits | RequestDeletion | ListDevices | RevokeDevices
-pure def namesAnAccount(command: OperatorCommand): bool = Set(AddCredits, RequestDeletion, ListDevices, RevokeDevices).contains(command)
+pure def namesAnAccount(command: OperatorCommand): bool = Set(AddCredits, AssignAccountCompute, RequestDeletion, ListDevices, RevokeDevices).contains(command)
 ```
 
 ### A command under a refused profile or on another database is refused before any other check
@@ -64,7 +65,7 @@ pure def decide(accepted: bool, identity: StoreIdentity, command: OperatorComman
   else if (identity == UnreadableDatabase) Refused({ refusal: refuse(ServiceUnavailable) })
   else if (identity == OtherDatabase) Refused({ refusal: refuse(PreconditionFailed) })
   else if (namesAnAccount(command) and account == A::Unopened) Refused({ refusal: refuse(NotFound) })
-  else if (command == AddCredits and account != A::Active) Refused({ refusal: refuseFor(AccessDenied, AccountInactive) })
+  else if ((command == AddCredits or command == AssignAccountCompute) and account != A::Active) Refused({ refusal: refuseFor(AccessDenied, AccountInactive) })
   else if (command == RequestDeletion and not(confirmed)) Refused({ refusal: refuse(InvalidRequest) })
   else if (command == RequestDeletion and account != A::Active) ExistingDeletion
   else if (command == MintGrantCodes and not(mintBatchFits(count))) Refused({ refusal: refuse(InvalidRequest) })
@@ -142,6 +143,19 @@ and redemption.
 ```quint
 pure def lawAssignmentDoesNotRequireAnExistingAccount(accepted: bool, identity: StoreIdentity, account: A::AccountStatus): bool =
   runs(decide(accepted, identity, AssignGrant, account, false, 0)) iff (accepted and identity == MatchingDatabase)
+```
+
+### The operator can assign lifetime compute to one existing verified account
+
+`grants complimentary-compute --user <id>` uses the same database identity
+check as the other grant commands. It names an active account by its immutable
+user ID. The grant writer checks its verified sign-in and records an
+account-bound sponsorship under the current organization.
+
+```quint
+pure def lawAccountComputeNeedsAnActiveAccount(accepted: bool, identity: StoreIdentity, account: A::AccountStatus): bool =
+  runs(decide(accepted, identity, AssignAccountCompute, account, false, 0)) iff
+    (accepted and identity == MatchingDatabase and account == A::Active)
 ```
 
 ### The device list shows each key only by its name and dates

@@ -140,7 +140,8 @@ pure def sometimesAllowanceAndCreditsShareAHold(h: Hold): bool = h.fromAllowance
 
 The database holds allowance and credits before the cache admits an
 account-funded call. Sponsored inference and speech still use dispatch receipts,
-without reserving either source from the account.
+without reserving either source from the account. They use the same open
+funding generation as account-funded calls.
 Each organization has one active funding lease shared by all its
 credentials. The cache allocates the allowance first for eligible calls,
 keeps every live reservation, and deducts settled charges from those same
@@ -183,7 +184,6 @@ pure def validFundingEscrow(escrow: FundingEscrow): bool =
   validEscrowBucket(escrow.allowance) and validEscrowBucket(escrow.credit)
 pure def escrowOffers(escrow: FundingEscrow, lane: FundingLane, quote: Micros, now: Millis): bool =
   escrow.phase == OpenEscrow and now < escrow.expiresAt and validFundingEscrow(escrow) and
-    (lane == AllowanceThenCredits or lane == CreditsOnly) and
     fundable(lane, quote, escrowRemaining(escrow.allowance), escrowRemaining(escrow.credit))
 pure def escrowReserve(escrow: FundingEscrow, lane: FundingLane, quote: Micros): FundingEscrow = {
   val a = escrowRemaining(escrow.allowance)
