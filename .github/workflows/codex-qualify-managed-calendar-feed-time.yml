@@ -1,0 +1,46 @@
+name: Qualify managed Calendar feed timestamp compatibility
+on:
+  push:
+    branches: [codex/qualify-managed-calendar-feed-time]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=8feb207a6461ecb4ba5625c032b3a7b8079aea39
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-managed-calendar-feed-time.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar exec vitest run test/cloud-wire-timestamps.test.vibe test/feed.test.vibe
+      - name: Compare written-day validation and precision on the earlier revisions
+        run: |
+          for prior in 8441d7aaf836f509365d8ec2d9953fdc9add7620 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-calendar-client/src/feed/cloud-wire.schema.vibe
+            pnpm --filter @elizaos/plugin-calendar-client build
+            if pnpm --filter @elizaos/plugin-calendar exec vitest run test/cloud-wire-timestamps.test.vibe >"/tmp/feed-$prior.log" 2>&1; then
+              cat "/tmp/feed-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/feed-$prior.log"
+            grep -Eq 'AssertionError|ManagedGoogleWireInvalid' "/tmp/feed-$prior.log"
+          done
