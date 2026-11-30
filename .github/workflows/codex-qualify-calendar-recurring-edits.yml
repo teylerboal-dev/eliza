@@ -1,0 +1,60 @@
+name: Qualify recurring Calendar edits
+on:
+  push:
+    branches: [codex/qualify-calendar-recurring-edits-v2]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=96cd5da0ef9ed24519ef32791497b80f87fd2977
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-calendar-recurring-edits.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar test
+      - name: Reproduce calendar route failures with the same journey
+        run: |
+          test "$(git rev-parse HEAD~2)" = "59b3d32183141e9a1684d1b824a793c2c649637c"
+          test "$(git rev-parse HEAD~3)" = "6c7bd66eb9b9b1671ba74018a3e752c635c98a55"
+          document=packages/plugin-calendar-client/src/series/document.vibe
+          route=packages/plugin-calendar/src/plugin/routes.vibe
+          for scenario in initial invalid-date stored-override; do
+            case "$scenario" in
+              initial) revision=HEAD~2; changed="$route"; expected='CALENDAR_FIELDS_INVALID' ;;
+              invalid-date) revision=HEAD~3; changed="$document"; expected='CALENDAR_SERIES_TIME_INVALID' ;;
+              stored-override) revision=HEAD~2; changed="$document"; expected='503' ;;
+            esac
+            git restore --source "$revision" -- "$changed"
+            if [ "$changed" = "$document" ]; then pnpm --filter @elizaos/plugin-calendar-client build; fi
+            output="$RUNNER_TEMP/calendar-${scenario}.log"
+            if pnpm --filter @elizaos/plugin-calendar exec vitest run test/plugin.test.vibe -t "from the owner's client" > "$output" 2>&1; then
+              cat "$output"
+              exit 1
+            fi
+            cat "$output"
+            grep -E 'Tests +1 failed' "$output"
+            grep -F "$expected" "$output"
+            git restore --source HEAD -- "$changed"
+          done
+          git diff --exit-code
+        env:
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
