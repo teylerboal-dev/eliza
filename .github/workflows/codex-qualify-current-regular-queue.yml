@@ -1,0 +1,30 @@
+name: Qualify reviewed regular pull requests with repaired CI
+on:
+  push:
+    branches: [codex/qualify-current-regular-queue]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 235
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=268c90eab4a99bd7059914ead9e9c3b07e4eec46
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-current-regular-queue.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - name: Run full repository verification
+        run: pnpm verify --continue=dependencies-successful --concurrency=4
