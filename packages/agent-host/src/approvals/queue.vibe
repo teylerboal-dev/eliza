@@ -107,10 +107,25 @@ module edge {
     return JSON.stringify([row.id, row.subjectUserId, row.state, row.action, row.payload, row.reason, row.expiresAt, row.updatedAt])
   }
 
+  const ISO_DATE_PREFIX = /^\s*([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?!\d)/
+
   /** @throws {never} */
   export function instant(ms: number): string | undefined {
     const at = new Date(ms)
     return Number.isNaN(at.getTime()) ? undefined : at.toISOString()
+  }
+
+  /** @throws {never} */
+  export function parseApprovalExpiry(raw: string): string | undefined {
+    const written = ISO_DATE_PREFIX.exec(raw)
+    if (written !== null) {
+      const year = 2000 + Number(written[1]) % 400
+      const month = Number(written[2]) - 1
+      const day = Number(written[3])
+      const checked = new Date(Date.UTC(year, month, day))
+      if (checked.getUTCMonth() !== month || checked.getUTCDate() !== day) return undefined
+    }
+    return instant(Date.parse(raw))
   }
 
   /** @throws {never} */
@@ -122,7 +137,7 @@ module edge {
     }
   }
 }
-import { instant, plainJson, revisionOf } from edge
+import { instant, parseApprovalExpiry, plainJson, revisionOf } from edge
 
 const cacheKey = "owner-approvals"
 const declined = { text: "Calendar change declined. Nothing was changed." }
@@ -163,7 +178,9 @@ effect function read(host: ApprovalsHost): Stored!ApprovalsUnavailable {
   const raw = try foreign("read the approval queue", () => host.getCache<unknown>(cacheKey))
   if (raw === undefined) return { queue: initial, details: new Map() }
   const kept = decodeKept(raw)
-  if (Option.isNone(kept)) throw new ApprovalsUnavailable({ reason: "the stored approval queue is malformed" })
+  if (Option.isNone(kept) || kept.value.details.some((row) => parseApprovalExpiry(row.expiresAt) === undefined)) {
+    throw new ApprovalsUnavailable({ reason: "the stored approval queue is malformed" })
+  }
   const queue = decodeState(kept.value.queue) catch effect (cause) => { throw new ApprovalsUnavailable({ reason: "the stored approval queue breaks its rules", cause }) }
   const details = new Map(kept.value.details.map((row) => [row.id, row] as const))
   const matched = details.size === kept.value.details.length && details.size === queue.newestFirst.length && queue.newestFirst.every((id) => details.has(id))
@@ -229,7 +246,7 @@ export function approvalQueue(host: ApprovalsHost): ApprovalQueue {
 
   effect function request(row: NewApproval): ApprovalRecord!(ApprovalsUnavailable | RequestRefused) {
     const parsed = decodeNewApproval(plainJson(row))
-    const expiresAt = Option.isSome(parsed) ? instant(Date.parse(parsed.value.expiresAt)) : undefined
+    const expiresAt = Option.isSome(parsed) ? parseApprovalExpiry(parsed.value.expiresAt) : undefined
     if (Option.isNone(parsed) || expiresAt === undefined) throw new RequestRefused({ id: row.id, reason: "invalid" })
     const at = try stamp(try host.now)
     const details: Details = { ...parsed.value, expiresAt, createdAt: at, updatedAt: at }
