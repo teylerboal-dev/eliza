@@ -31,7 +31,11 @@ every metered call from its own policy.
 An Active, Dunning, PastDue or Unpaid subscription gives the organization
 its plan, whatever grants it holds. Its plan ends at the period end while
 Active and at the dunning end while Dunning; a lapsed subscription has no
-known end until the provider reports one.
+known end until the provider reports one. A cached inference decision
+ends by the credential deadline, the next plan boundary, or the next change
+of an open allowance period, whichever comes first. If an authoritative
+recheck still reports a paid plan after its recorded end, the new decision
+has at most a minute before it needs another check.
 
 ```quint
 import types.* from "../shared/types"
@@ -45,6 +49,12 @@ import accounts as Acc from "../identity/accounts"
 import deployment as D from "../deployment"
 type PlanSource = FromSubscription | FromGrant | FromFree
 type PlanEnd = NoPlanEnd | PlanEndsAt({ endsAtMs: Millis })
+pure def inferenceFundingEnd(credentialEnd: Millis, ends: PlanEnd, period: A::Period, now: Millis): Millis = {
+  val term = match ends { | NoPlanEnd => credentialEnd | PlanEndsAt(x) => if (x.endsAtMs > now) x.endsAtMs else now + millisPerMinute }
+  val policyEnd = if (term < credentialEnd) term else credentialEnd
+  val change = if (period.startsAt > now) period.startsAt else period.endsAt
+  if (period.phase == A::PeriodOpen and now < change and change < policyEnd) change else policyEnd
+}
 type HeldGrant = { grant: G::Grant, planKey: PlanKey, sponsoredInference: bool, complimentaryCompute: bool }
 type Policy = { planKey: PlanKey, source: PlanSource, ends: PlanEnd, subscription: Sub::SubscriptionStatus, sponsoredInference: bool, complimentaryCompute: bool }
 pure def subscriptionEnd(s: Sub::Subscription): PlanEnd =

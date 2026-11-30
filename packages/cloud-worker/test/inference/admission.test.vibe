@@ -70,10 +70,11 @@ describe("WP5 Inference: chat admission", () => {
     const started = try Clock.currentTimeMillis
     const background: Array<() => Promise<void>> = []
     const paused = Promise.withResolvers<void>()
+    const refreshing = Promise.withResolvers<void>()
     const decide = (now: number, authorization: string | undefined = owner.headers.authorization, after?: Promise<void>, forceRefresh = false, rate: InferenceRate = { rateClass: "StandardRequests" }) =>
       promise(() => readInferenceGrant({ cache, authorization, now, forceRefresh, rate,
         waitUntil: (work) => { background.push(work) },
-        refresh: async () => { await after; return runPromise(cloud.inside(loadInferenceGrant(authorization))) },
+        refresh: async () => { if (after) refreshing.resolve(); await after; return runPromise(cloud.inside(loadInferenceGrant(authorization))) },
       }))
     const drain = () => {
       const work = background.splice(0)
@@ -104,20 +105,28 @@ describe("WP5 Inference: chat admission", () => {
         { account: 13, organization: 0, continuation: 0 }, { status: "claimed", expires: started + minuteMs, window: 0, windowTotal: 0, used: 0 }])
     })
     try cloud.store.transaction((tx) => tx.query("UPDATE accounts SET device_epoch = device_epoch + 1 WHERE key = $1", [owner.userId]))
-    const during = try decide(started + 1500, owner.headers.authorization, paused.promise)
+    const cacheKey = cache.grantsPrefix + ":credential:deviceKey:" + tokenDigest(owner.bearer)
+    const deadlineOf = () => promise(() => cache.command(["PEXPIRETIME", cacheKey]).then(Number))
+    const idleUntil = try deadlineOf()
+    const returningAt = started + 2 * minuteMs
+    const during = try decide(returningAt, owner.headers.authorization, paused.promise)
     const checking = try forkChild(drain())
-    const expired = try decide(started + 60_000)
+    try promise(() => refreshing.promise)
+    const graceUntil = try deadlineOf()
+    const concurrent = try decide(returningAt + 1)
     const coalesced = try forkChild(drain())
+    const cappedUntil = try deadlineOf()
     paused.resolve()
     try Fiber.join(checking)
     try Fiber.join(coalesced)
-    const revoked = try decide(started + 1501)
+    const revoked = try decide(returningAt + 2)
     try drain()
     try promise(() => server.close())
-    const unavailable = try decide(started + 1502)
-    try check(() => assert.deepStrictEqual([malformed, cold, afterIssuance, warm, during, expired, revoked, unavailable].map(outcome), [
+    const unavailable = try decide(returningAt + 3)
+    try check(() => assert.ok(idleUntil > returningAt && graceUntil > started && graceUntil <= Date.now() + minuteMs && cappedUntil === graceUntil))
+    try check(() => assert.deepStrictEqual([malformed, cold, afterIssuance, warm, during, concurrent, revoked, unavailable].map(outcome), [
       "AuthenticationRequired/CredentialUnknown", "ServiceUnavailable/NoReason", "AuthenticationRequired/CredentialUnknown", owner.userId, owner.userId,
-      "ServiceUnavailable/NoReason", "AuthenticationRequired/CredentialRevoked", "ServiceUnavailable/NoReason",
+      owner.userId, "AuthenticationRequired/CredentialRevoked", "ServiceUnavailable/NoReason",
     ]))
   }), 180_000)
 

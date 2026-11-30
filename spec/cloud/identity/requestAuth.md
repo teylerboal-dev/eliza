@@ -322,21 +322,27 @@ credential with no decision yet receives a retry while a background check
 loads its account, funding and prices. An admitted credential still expires
 at its own deadline. A decision at least one second old starts a coalesced
 refresh. Issuance can request an immediate refresh so that a new credential
-can replace an earlier refusal. An entry one minute old, dated in the
-future or belonging to a different credential cannot authorize a call.
-A failed refresh leaves the last decision in place until that deadline.
+can replace an earlier refusal. A verified account can return after an idle
+interval and use its decision up to the earliest known credential or funding
+deadline. A refusal is remembered for one minute. Future-dated observations
+and decisions belonging to another credential cannot authorize a call.
+When a refresh starts, its background task shortens the observed entry's
+remaining lifetime to at most one minute, including when refresh capacity
+is full. Repeated failures cannot extend that deadline. Only a successful
+check restores the normal lifetime. If the cache itself refuses background
+writes, the credential and funding deadlines still apply.
 The deployment permits up to 32 active refresh leases. Only the refresh
 reads the database, and only its current lease can publish its result.
 
 ```quint
 type CacheCourse = UseCurrent | UseAndRefresh | WaitForRefresh
 pure val cacheRefreshAgeMs: Millis = 1000
-pure val cacheMaxAgeMs: Millis = 60000
-pure def cacheCourse(found: bool, checkedAt: Millis, now: Millis): CacheCourse =
-  if (not(found) or checkedAt > now or now - checkedAt >= cacheMaxAgeMs) WaitForRefresh
+pure val cacheRefreshGraceMs: Millis = 60000
+pure def cacheCourse(found: bool, checkedAt: Millis, validUntil: Millis, now: Millis): CacheCourse =
+  if (not(found) or checkedAt > now or now >= validUntil) WaitForRefresh
   else if (now - checkedAt >= cacheRefreshAgeMs) UseAndRefresh
   else UseCurrent
-pure def lawServingACachedDecisionRequiresABoundedObservation(found: bool, checkedAt: Millis, now: Millis): bool =
-  (cacheCourse(found, checkedAt, now) != WaitForRefresh) iff
-    (found and checkedAt <= now and now - checkedAt < cacheMaxAgeMs)
+pure def lawServingACachedDecisionRequiresABoundedObservation(found: bool, checkedAt: Millis, validUntil: Millis, now: Millis): bool =
+  (cacheCourse(found, checkedAt, validUntil, now) != WaitForRefresh) iff
+    (found and checkedAt <= now and now < validUntil)
 ```
