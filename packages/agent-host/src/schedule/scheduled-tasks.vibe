@@ -85,10 +85,21 @@ function view(row: StoredTask): ScheduledTaskView {
   }
 }
 
+const isoOffsetInstant = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/iu
+
+export function parseScheduleInstant(value: string): number | undefined {
+  const writtenDay = isoOffsetInstant.exec(value)?.[1]
+  if (writtenDay === undefined) return undefined
+  const midnight = Date.parse(`${writtenDay}T00:00Z`)
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== writtenDay) return undefined
+  const instant = Date.parse(value)
+  return Number.isSafeInteger(instant) ? instant : undefined
+}
+
 function usable(trigger: TaskTrigger): string | undefined {
   switch (trigger.kind) {
     case "manual": return undefined
-    case "once": return Number.isSafeInteger(Date.parse(trigger.atIso)) ? undefined : "The one-time trigger has no valid instant"
+    case "once": return parseScheduleInstant(trigger.atIso) !== undefined ? undefined : "The one-time trigger has no valid instant"
     case "cron":
       if (parseCronExpression(trigger.expression) === null) return "The cron expression is not five valid fields"
       return knownTimeZone(trigger.tz) ? undefined : "The cron time zone is unknown"
@@ -103,7 +114,7 @@ function cronAfter(trigger: Extract<TaskTrigger, { kind: "cron" }>, after: numbe
 function firstDue(trigger: TaskTrigger, now: number): Due {
   switch (trigger.kind) {
     case "manual": return { tag: "Manual" }
-    case "once": return { tag: "DueAt", at: Date.parse(trigger.atIso) }
+    case "once": return { tag: "DueAt", at: parseScheduleInstant(trigger.atIso) ?? Number.NaN }
     case "cron": return cronAfter(trigger, now)
   }
 }
