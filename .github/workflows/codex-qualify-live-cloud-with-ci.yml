@@ -1,0 +1,30 @@
+name: Qualify live Cloud authorization and durable accounting with the CI repairs
+on:
+  push:
+    branches: [codex/qualify-live-cloud-with-ci]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 225
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=4ebd3acff06e43daa4fa4016b2550b3d24c29a11
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-live-cloud-with-ci.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - name: Run full repository verification
+        run: pnpm verify --continue=dependencies-successful --concurrency=4
