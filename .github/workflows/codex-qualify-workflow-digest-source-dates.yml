@@ -1,0 +1,33 @@
+name: Qualify workflow digest source permission dates
+on:
+  push:
+    branches: [codex/qualify-workflow-digest-source-dates]
+permissions:
+  contents: read
+jobs:
+  digests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SOURCE: aebaaccd4fdbcf89c589fa6a08626fc45207607d
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: '1'
+      VITEST_MAX_WORKERS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the reviewed source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-qualify-workflow-digest-source-dates.yml'
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-digest-source-permissions
+          verification: 'false'
+      - name: Verify actual Workflow and linked client boundaries
+        run: |
+          node vibestack/spec.ts tasks build typecheck test --continue=dependencies-successful --concurrency=4 --filter=@elizaos/plugin-workflow --filter=@elizaos/plugin-workflow-client
