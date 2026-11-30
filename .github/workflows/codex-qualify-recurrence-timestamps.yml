@@ -1,0 +1,46 @@
+name: Qualify persisted Calendar recurrence timestamps
+on:
+  push:
+    branches: [codex/qualify-persisted-calendar-recurrence]
+permissions:
+  contents: read
+env:
+  TURBO_CACHE: local:rw
+  TURBO_TELEMETRY_DISABLED: "1"
+  VITEST_MAX_WORKERS: "2"
+  NO_COLOR: "1"
+  FORCE_COLOR: "0"
+jobs:
+  recurrence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Check out the qualified source
+        run: |
+          source=917e010a060aa1cd47528268ec0e5ba59b596c81
+          test "$(git rev-parse HEAD^)" = "$source"
+          git diff --exit-code "$source" HEAD -- . ':!.github/workflows/codex-qualify-recurrence-timestamps.yml'
+          git checkout --detach "$source"
+      - uses: ./.github/actions/setup
+        with:
+          job: verify
+      - run: pnpm all '@elizaos/plugin-calendar#build'
+      - run: pnpm --filter @elizaos/plugin-calendar-client typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar typecheck
+      - run: pnpm --filter @elizaos/plugin-calendar exec vitest run test/mutations.test.vibe test/series-rows-timestamps.test.vibe
+      - name: Reproduce both earlier persistence failures
+        run: |
+          for prior in 7995cd14376cd0fc62f2d9844426ef9165f98bc0 6c7bd66eb9b9b1671ba74018a3e752c635c98a55; do
+            git checkout "$prior" -- packages/plugin-calendar-client/src/series/rows.schema.vibe
+            pnpm --filter @elizaos/plugin-calendar-client build
+            if pnpm --filter @elizaos/plugin-calendar exec vitest run test/mutations.test.vibe test/series-rows-timestamps.test.vibe >"/tmp/recurrence-$prior.log" 2>&1; then
+              cat "/tmp/recurrence-$prior.log"
+              exit 1
+            fi
+            cat "/tmp/recurrence-$prior.log"
+            grep -Eq 'AssertionError|CalendarLedgerUnavailable' "/tmp/recurrence-$prior.log"
+          done
