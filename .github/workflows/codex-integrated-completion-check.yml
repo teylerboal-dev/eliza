@@ -1,0 +1,29 @@
+name: Verify native completion capacity
+on:
+  push:
+    branches: [codex/verify-integrated-completion-capacity]
+permissions:
+  contents: read
+jobs:
+  product-journeys:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 135
+    env:
+      SOURCE: 20b8dc25f35c6814050bf025dfa01c316f5c6ab3
+      VITEST_MAX_WORKERS: '2'
+      TURBO_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the exact integration under test
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          git diff --exit-code "$SOURCE" HEAD -- . ':!.github/workflows/codex-integrated-completion-check.yml'
+          git checkout --detach "$SOURCE"
+      - uses: ./.github/actions/setup
+        with:
+          job: test-completion
+      - name: Run the owning package tests
+        run: pnpm all '@elizaos/cloud-worker#test' '@elizaos/agent-host#test' '@elizaos/plugin-agent-orchestrator#test' '@elizaos/plugin-workflow#test' '@elizaos/plugin-anthropic#test' --continue=dependencies-successful --concurrency=4
