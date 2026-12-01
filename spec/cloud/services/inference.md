@@ -39,9 +39,10 @@ answer is `Cache-Control: no-store`.
 The ingress limit is 600 requests a minute per client address; the plan
 limit is the plan's chat completions limit ([plans](../billing/plans.md))
 per organization, and an unreadable policy answers `503`. The body accepts
-exactly `acceptedFields`, passed to the provider as sent: an agent's planning
-turn, with its sampling settings, its function tools and tool choice, the
-assistant's earlier tool calls and their tool results, and a
+exactly `acceptedFields`. Requests to `https://api.openai.com/v1/chat/completions`
+send an explicit caller cap as `max_completion_tokens`. Accepted fields
+include an agent's planning turn with its sampling settings, its function tools
+and tool choice, the assistant's earlier tool calls and their tool results, and a
 `prompt_cache_key` of at most 1,024 characters that keeps one
 conversation's turns on the provider's prompt cache. An unlisted top-level
 field is refused `400 invalid_request` with reason `unsupported_field`;
