@@ -21,8 +21,9 @@ any model call runs. Each admitted model call accounts for its tokens, increment
 the call count by one and records its cost. A call's tokens are its estimated
 prompt tokens plus the output bound it sends to the model. The bound is the
 remaining token room under both the step and run ceilings. A call needs at
-least one token of output room for admission. Reaching any ceiling exhausts the
-budget so no further model call is admitted. A call exceeding any remaining
+least one token of output room for admission. Reaching a run ceiling for
+total tokens, model calls or cost exhausts the budget. Reaching the per-step
+token ceiling leaves room for later steps. A call exceeding any remaining
 ceiling exhausts the budget without admitting the call. Halting a budget is
 permanent.
 
